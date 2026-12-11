@@ -93,9 +93,58 @@ Strassen's 2x2 scheme uses 7 multiplies instead of 8; Winograd's variant needs 1
 5. Random regular graphs already meet the Ramanujan bound at these sizes, so the mask needs no algebraic construction.
 6. On the cloud VM the same binary runs one kernel at two speeds, about 9 ms and 16 ms, from one process to the next. Only same-run comparisons from that VM mean anything.
 
-## 4. Open items
+## 4. Round 2: partitions, highly composite numbers, and how AI labs attack math
+
+Raw data for this section: [results/cloud-xeon-4vcpu-2026-12-11-round2.json](results/cloud-xeon-4vcpu-2026-12-11-round2.json), same cloud VM, same caveats.
+
+### How AI systems have made progress on math, and what we copied
+
+- Anthropic, August 2026: an unreleased Claude model [raised the proven share of Riemann zeta zeros on the critical line from 41.6% to 67.2%](https://www.anthropic.com/research/riemann-zeta). This is progress on a related bound, not a proof of the Riemann hypothesis. The method: about 650 ideas that failed, then about 60 subagents that wrote numerical checks, searched 54 papers for prior results, hunted counterexamples, and produced a Lean proof that passes the standard checker. A separate November 2026 claim by an Anthropic mathematician of a full proof, released as Lean code, was [still under assessment](https://www.opb.org/article/2026/11/21/anthropic-worker-claims-to-have-solved-a-holy-grail-of-math-problems-with-the-help-of-ai/) when this was written.
+- OpenAI, May 2026: an unreleased model [disproved Erdős's unit distance conjecture](https://www.eweek.com/news/openai-ai-erdos-geometry-conjecture/), checked by outside mathematicians. Earlier "solved" Erdős problems turned out to be [already solved in the literature](https://www.quantamagazine.org/how-ai-tore-through-a-mathematical-community-20260803/), so literature search is part of the work.
+- Google DeepMind's AlphaEvolve: a language model proposes programs, an automatic evaluator scores them, and the best survive.
+
+The common pattern is to generate many candidates, run every one through an automatic verifier, and keep only what passes. This repo now works the same way. `tests/test_kernels.cpp` is the verifier, `npu_lab` is the scorer and rejects any timed run whose output is wrong, and `npu_lab --group tune` is a small verified search.
+
+### Highly composite numbers as block sizes: negative result
+
+Hypothesis: block sizes with many divisors (120, 180, 240, 360, 720), Ramanujan's highly composite numbers, leave fewer partial tiles than powers of two, so they should run faster.
+
+Test: `npu_lab --group tune` searches K blocks {128, 256, 512} with M blocks {48, 96, 192, 384} (powers of two times the 6-row tile) against K blocks {120, 240, 360, 720} with M blocks {60, 120, 180, 240, 360}. Each candidate gets 3 verified runs, then the winners are re-measured.
+
+Result: across four 1024³ runs and one 2048³ run, the winning family flipped (powers of two won 3 times, highly composite 2 times), and the gaps were inside the run-to-run range. Matrix sizes in models are powers of two (4096, 11008 = 2⁸ x 43), so divisibility of the block size does not remove tails anyway. An interleaved A/B test (25 alternating runs) found one real effect: K block 512 instead of 256 is 6% to 7% faster at both sizes (13.7 ms against 14.5 ms at 1024³; 63.3 ms against 68.3 ms at 2048³). The default stays at 256. The cloud Xeon has 48 KB L1 and 2 MB L2, the Ryzen 5 3600 has 32 KB and 512 KB, and a 512-deep B panel (32 KB) would fill the Ryzen's L1. Run `npu_lab --group tune` on the Ryzen before changing it.
+
+### Where divisibility does matter: splitting work across 12 threads
+
+The Ryzen 5 3600 has 12 hardware threads, and 12 is highly composite. Splitting work evenly needs the number of work units to be divisible by the thread count. Model calculation, not a benchmark (`python tools/balance_model.py`): with 64 block columns on 12 threads, the busiest thread gets 6 columns against a mean of 5.33, so it takes 12.5% longer than a perfect split. 64 is not divisible by 3. On 4 threads the split is exact.
+
+### Partitions: work splitting and the offset decomposition
+
+Ramanujan's partition work counts the ways to write n as a sum. Partition counting itself has no role in a GEMM. Two partition problems do.
+
+1. Number partitioning across threads. Splitting block columns with different costs across threads so the busiest thread finishes first is the multiway number-partitioning problem (NP-hard). `partition_work` uses the greedy longest-first rule, which Graham proved is within 4/3 of optimal. Model results: with a random mask of the same density as a Ramanujan mask, an even split leaves the busiest of 12 threads 28% to 60% over the mean. Greedy partitioning brings that to 5% to 9%. A Ramanujan mask is regular, so every column has the same cost: the partition is trivial and only the divisibility loss above remains. Measured on 4 threads at 1x4096x4096, regular and random masks ran at the same speed (0.18 to 0.25 ms, inside the noise). With 16 columns per thread the random counts average out, and thread dispatch dominates a call this short. The 12-thread gap needs the Ryzen to confirm.
+2. Splitting each weight as w = u - 8. This is the decomposition behind the new INT4 kernel, described next.
+
+### Kept: exact fused INT4 decode kernel
+
+LLM text generation multiplies one token's activations by every weight matrix, so it reads each weight once per token and memory traffic sets the speed. FP32 weights cost 4 bytes, INT4 half a byte.
+
+`gemm_s8s4` (src/kernels/int4_decode.cpp) keeps weights 4-bit in memory and multiplies them by int8 activations. The math is all exact:
+
+- Each weight w in [-8, 7] is stored as u = w + 8 in [0, 15], so sum a·w = sum a·u - 8 sum a. The second term is one number per token.
+- `vpmaddubsw` multiplies 32 unsigned bytes by 32 signed bytes and adds neighbours into int16 with saturation. With u ≤ 15 and |a| ≤ 128, a pair is at most 2·15·128 = 3840, so it never saturates. For full int8 weights the same instruction overflows, which is why the INT8 GEMM uses `vpmaddwd`.
+- 8 pair sums fit in int16 (8·3840 = 30720 < 32767), so 8 results are added before one widening step. The bound is tight: allowing 9 makes the worst-case test fail (checked by mutation).
+
+Measured, 1x4096x4096 (one token, a 4096-wide layer): FP32 3.2 ms, INT8 through the GEMM path 8.3 ms, the old INT4 path 29.6 ms, fused INT4 0.68 ms. With 4 tokens: FP32 13.4 ms, fused INT4 1.24 ms.
+
+### Combined: Ramanujan mask plus 4-bit weights
+
+`gemm_s8s4_block_sparse` stores only the blocks a Ramanujan mask keeps, in the same 4-bit format. One token through a 4096-wide layer: dense INT4 0.79 ms, Ramanujan mask at density 1/4 0.25 ms, at density 1/8 0.18 ms. That is 17x less time than FP32 dense (3.2 ms), from 32x fewer weight bytes at density 1/4. The gain falls short of the density ratio because a 0.2 ms call is dominated by thread dispatch and gathering the activations. The model-accuracy question for masks is still open.
+
+## 5. Open items
 
 - Re-run `npu_lab` and `measured_bench` on the Ryzen 5 3600 and replace the provisional numbers.
 - Strassen with additions fused into packing.
 - A T-MAC style lookup kernel for INT4 and ternary weights.
+- A fused INT8 decode kernel (INT8 weights at one token still go through the GEMM packing path: 8.3 ms).
+- `npu_lab --group tune` and `--group combo` on the Ryzen: K block 512, and the 12-thread balance model.
 - Train or fine-tune a small model with a Ramanujan block mask to measure accuracy.

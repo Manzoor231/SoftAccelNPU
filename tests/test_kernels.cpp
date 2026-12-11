@@ -8,6 +8,7 @@
 #include "softaccelnpu/fastgemm.h"
 #include "../src/kernels/internal_kernels.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -421,6 +422,120 @@ void test_expander_mask_is_regular_and_near_ramanujan() {
                                  std::to_string(bound));
 }
 
+void test_sgemm_blocking_values() {
+    // The tuner may pick any block sizes; results must not depend on them.
+    const fast::SgemmBlocking saved = fast::get_sgemm_blocking();
+    const fast::SgemmBlocking tries[] = {{6, 1, 16}, {120, 240, 720}, {360, 360, 5040}, {13, 7, 33}};
+    const Shape s{130, 150, 270};
+    std::vector<float> A(s.M * s.K), B(s.K * s.N), C(s.M * s.N);
+    fill_fp32(A.data(), A.size());
+    fill_fp32(B.data(), B.size());
+    auto want = ref_gemm_fp32(A.data(), B.data(), s.M, s.N, s.K);
+    for (const auto& b : tries) {
+        fast::set_sgemm_blocking(b);
+        fast::sgemm(s.M, s.N, s.K, A.data(), s.K, B.data(), s.N, C.data(), s.N, false);
+        std::string where;
+        bool ok_ = close_fp32(C.data(), want, s.K, &where);
+        check(ok_, "sgemm blocking mc=" + std::to_string(b.mc) + " kc=" + std::to_string(b.kc) + " nc=" +
+                       std::to_string(b.nc) + " " + where);
+    }
+    fast::set_sgemm_blocking(saved);
+}
+
+void test_gemm_s8s4_decode() {
+    const Shape shapes[] = {{1, 1, 1}, {1, 16, 4}, {1, 17, 5}, {3, 100, 77}, {5, 64, 4096}, {2, 4096, 300}, {1, 33, 1025}};
+    for (const Shape& s : shapes) {
+        std::vector<int8_t> A(s.M * s.K), W(s.K * s.N);
+        fill_int(A.data(), A.size(), -128, 127);
+        fill_int(W.data(), W.size(), -8, 7);
+        A[0] = -128; W[0] = -8;  // extremes: largest product magnitude
+        auto P = fast::pack_int4_weights(W.data(), s.K, s.N, s.N);
+        std::vector<int32_t> C(s.M * s.N, 12345);
+        fast::gemm_s8s4(s.M, A.data(), s.K, P, C.data(), s.N);
+        std::string where;
+        bool ok_ = equal_int(C.data(), ref_gemm_int(A.data(), W.data(), s.M, s.N, s.K), &where);
+        check(ok_, "gemm_s8s4 " + shape_str(s) + " " + where);
+    }
+    // Worst case for the int16 delayed widening: every product -8 * -128.
+    {
+        const size_t K = 64, N = 16;
+        std::vector<int8_t> A(K, -128), W(K * N, -8);
+        auto P = fast::pack_int4_weights(W.data(), K, N, N);
+        std::vector<int32_t> C(N);
+        fast::gemm_s8s4(1, A.data(), K, P, C.data(), N);
+        bool ok = true;
+        for (int32_t c : C) ok &= c == 64 * 1024;
+        std::vector<int8_t> A2(K, 127), W2(K * N, 7);
+        auto P2 = fast::pack_int4_weights(W2.data(), K, N, N);
+        fast::gemm_s8s4(1, A2.data(), K, P2, C.data(), N);
+        for (int32_t c : C) ok &= c == 64 * 889;
+        check(ok, "gemm_s8s4 extreme values, int16 partial sums do not saturate");
+    }
+}
+
+std::vector<int32_t> masked_ref_int(const std::vector<int8_t>& A, std::vector<int8_t> W, const std::vector<uint8_t>& mask,
+                                    size_t M, size_t K, size_t N, size_t b) {
+    const size_t kb = K / b, nb = N / b;
+    for (size_t i = 0; i < kb; ++i)
+        for (size_t j = 0; j < nb; ++j)
+            if (!mask[i * nb + j])
+                for (size_t r = 0; r < b; ++r)
+                    for (size_t c = 0; c < b; ++c) W[(i * b + r) * N + j * b + c] = 0;
+    return ref_gemm_int(A.data(), W.data(), M, N, K);
+}
+
+void test_block_sparse_int4_and_schedules() {
+    const size_t M = 3, K = 512, N = 384, b = 32, kb = K / b, nb = N / b;
+    std::vector<int8_t> A(M * K), W(K * N);
+    fill_int(A.data(), A.size(), -128, 127);
+    fill_int(W.data(), W.size(), -8, 7);
+    // Irregular mask with an empty column, and a regular expander mask.
+    std::vector<uint8_t> irregular = fast::random_bernoulli_mask(std::max(kb, nb), 0.3, 9);
+    std::vector<uint8_t> m1(kb * nb);
+    for (size_t i = 0; i < kb; ++i)
+        for (size_t j = 0; j < nb; ++j) m1[i * nb + j] = j == 2 ? 0 : irregular[i * std::max(kb, nb) + j];
+    for (const auto sched : {fast::Schedule::Contiguous, fast::Schedule::Balanced}) {
+        const std::string sname = sched == fast::Schedule::Balanced ? "balanced" : "contiguous";
+        auto S = fast::make_block_sparse_int4(W.data(), K, N, b, m1);
+        std::vector<int32_t> C(M * N, 7);
+        fast::gemm_s8s4_block_sparse(M, A.data(), K, S, C.data(), N, sched);
+        std::string where;
+        bool ok_ = equal_int(C.data(), masked_ref_int(A, W, m1, M, K, N, b), &where);
+        check(ok_, "gemm_s8s4_block_sparse irregular " + sname + " " + where);
+
+        std::vector<float> X(M * K), Wf(K * N), Y(M * N);
+        for (size_t i = 0; i < X.size(); ++i) X[i] = A[i];
+        for (size_t i = 0; i < Wf.size(); ++i) Wf[i] = W[i];
+        auto Sf = fast::make_block_sparse(Wf.data(), K, N, b, m1);
+        fast::sgemm_block_sparse(M, X.data(), K, Sf, Y.data(), N, sched);
+        auto want = masked_ref_int(A, W, m1, M, K, N, b);
+        bool ok = true;
+        for (size_t i = 0; i < want.size(); ++i) ok &= Y[i] == static_cast<float>(want[i]);
+        check(ok, "sgemm_block_sparse irregular " + sname);
+    }
+}
+
+void test_partition_work() {
+    const std::vector<size_t> cost = {9, 1, 1, 1, 8, 1, 1, 1, 7, 2, 2, 2};
+    for (const auto sched : {fast::Schedule::Contiguous, fast::Schedule::Balanced}) {
+        auto parts = fast::partition_work(cost, 4, sched);
+        std::vector<int> seen(cost.size(), 0);
+        for (auto& p : parts) for (size_t i : p) ++seen[i];
+        bool ok = std::all_of(seen.begin(), seen.end(), [](int c) { return c == 1; });
+        check(ok, std::string("partition_work covers every item once, ") + (sched == fast::Schedule::Balanced ? "balanced" : "contiguous"));
+    }
+    auto makespan = [&](const std::vector<std::vector<size_t>>& parts) {
+        size_t worst = 0;
+        for (auto& p : parts) { size_t s = 0; for (size_t i : p) s += cost[i]; worst = std::max(worst, s); }
+        return worst;
+    };
+    const size_t contiguous = makespan(fast::partition_work(cost, 4, fast::Schedule::Contiguous));
+    const size_t balanced = makespan(fast::partition_work(cost, 4, fast::Schedule::Balanced));
+    // Lower bound on the optimum: max(total / parts, largest item) = max(9, 9) = 9.
+    check(balanced <= contiguous && balanced * 3 <= 9 * 4,
+          "partition_work balanced makespan " + std::to_string(balanced) + " vs contiguous " + std::to_string(contiguous));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -440,6 +555,10 @@ int main(int argc, char** argv) {
     test_strassen_int8_exact();
     test_block_sparse_matches_masked_dense();
     test_expander_mask_is_regular_and_near_ramanujan();
+    test_sgemm_blocking_values();
+    test_gemm_s8s4_decode();
+    test_block_sparse_int4_and_schedules();
+    test_partition_work();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

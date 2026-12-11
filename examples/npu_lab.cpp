@@ -2,7 +2,7 @@
 // reports timings. The browser UI (tools/npu_ui) calls this with --json.
 //
 // Usage: npu_lab [--json] [--runs N] [--size N] [--group NAME]
-//   groups: fp32, int8, int4, strassen, sparse
+//   groups: fp32, int8, int4, strassen, sparse, tune, decode, combo
 //
 // Rules (docs/benchmark_checklist.md): a run counts only if its output
 // matches a reference; each case runs N times after a warmup; we report the
@@ -282,6 +282,150 @@ void run_sparse(size_t n, int runs) {
     }
 }
 
+
+// Highly composite numbers vs powers of two as cache-block sizes. A short
+// verified search per family (3 runs each), then the winners and the
+// default are re-measured with the full run count, interleaved.
+void run_tune(size_t n, int runs) {
+    std::vector<float> A(n * n), B(n * n), C(n * n);
+    fill(A);
+    fill(B);
+    const double ops = 2.0 * n * n * n, tol = 1e-5 * n;
+    const fast::SgemmBlocking saved = fast::get_sgemm_blocking();
+    auto time_cfg = [&](const fast::SgemmBlocking& b, int reps) {
+        fast::set_sgemm_blocking(b);
+        fast::sgemm(n, n, n, A.data(), n, B.data(), n, C.data(), n, false);
+        std::vector<double> ms;
+        for (int r = 0; r < reps; ++r) {
+            auto t0 = std::chrono::steady_clock::now();
+            fast::sgemm(n, n, n, A.data(), n, B.data(), n, C.data(), n, false);
+            ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        }
+        std::sort(ms.begin(), ms.end());
+        return check_fp32(A.data(), B.data(), C.data(), n, n, n, tol) < 0 ? 1e30 : ms[ms.size() / 2];
+    };
+    struct Family { const char* name; std::vector<size_t> kc, mc; };
+    const Family fams[] = {
+        {"powers of two", {128, 256, 512}, {48, 96, 192, 384}},             // mc = 6 * 2^j (mc must be a multiple of 6)
+        {"highly composite", {120, 240, 360, 720}, {60, 120, 180, 240, 360}},
+    };
+    fast::SgemmBlocking best[2];
+    for (int f = 0; f < 2; ++f) {
+        double best_ms = 1e30;
+        for (size_t kc : fams[f].kc)
+            for (size_t mc : fams[f].mc) {
+                const fast::SgemmBlocking b{mc, kc, saved.nc};
+                const double t = time_cfg(b, 3);
+                if (t < best_ms) { best_ms = t; best[f] = b; }
+            }
+    }
+    auto label = [](const char* fam, const fast::SgemmBlocking& b) {
+        return std::string(fam) + ": mc " + std::to_string(b.mc) + ", kc " + std::to_string(b.kc);
+    };
+    const fast::SgemmBlocking cfgs[3] = {saved, best[0], best[1]};
+    const std::string names[3] = {label("default", saved), label("best power of two", best[0]),
+                                  label("best highly composite", best[1])};
+    for (int c = 0; c < 3; ++c) {
+        bench("tune", names[c], sh(n, n, n), ops, "GFLOPS", runs,
+              [&] { fast::set_sgemm_blocking(cfgs[c]); fast::sgemm(n, n, n, A.data(), n, B.data(), n, C.data(), n, false); },
+              [&] { return check_fp32(A.data(), B.data(), C.data(), n, n, n, tol); },
+              c == 0 ? "" : "picked by a 3-run verified search over the family; nc fixed at 3072");
+    }
+    fast::set_sgemm_blocking(saved);
+}
+
+// LLM decode: one or a few activation rows times a large weight matrix.
+// Every weight is read once per token, so bytes per weight decide the speed.
+void run_decode(size_t n, int runs) {
+    const size_t K = n, N = n;
+    std::vector<float> Wf(K * N), xf(4 * K), yf(4 * N);
+    std::vector<int8_t> W8(K * N), W4(K * N), x8(4 * K);
+    std::vector<int32_t> y(4 * N);
+    fill(Wf);
+    fill(xf);
+    fill_int(W8, -128, 127);
+    fill_int(W4, -8, 7);
+    fill_int(x8, -128, 127);
+    std::vector<uint8_t> W4p((W4.size() + 1) / 2);
+    pack_int4(W4.data(), W4p.data(), W4.size());
+    const auto W4f = fast::pack_int4_weights(W4.data(), K, N, N);
+    char note[160];
+    for (size_t M : {size_t{1}, size_t{4}}) {
+        const double ops = 2.0 * M * K * N;
+        const std::string shape = sh(M, N, K);
+        std::snprintf(note, sizeof note, "weights %.0f MB", K * N * 4 / 1e6);
+        bench("decode", "fp32 weights, packed sgemm path", shape, ops, "GOPS", runs,
+              [&] { fast::sgemm(M, N, K, xf.data(), K, Wf.data(), N, yf.data(), N, false); },
+              [&] { return check_fp32(xf.data(), Wf.data(), yf.data(), M, N, K, 1e-5 * K, 32); }, note);
+        std::snprintf(note, sizeof note, "weights %.0f MB", K * N / 1e6);
+        bench("decode", "int8 weights, igemm_s8", shape, ops, "GOPS", runs,
+              [&] { fast::igemm_s8(M, N, K, x8.data(), K, W8.data(), N, y.data(), N, false); },
+              [&] { return check_int(x8.data(), W8.data(), y.data(), M, N, K, 32); }, note);
+        if (M == 1) {
+            std::vector<int8_t> x1(x8.begin(), x8.begin() + K);
+            std::vector<uint8_t> x1p((K + 1) / 2);
+            std::vector<int8_t> x4(K);
+            for (size_t k = 0; k < K; ++k) x4[k] = static_cast<int8_t>(std::max(-8, std::min(7, x1[k] / 16)));
+            pack_int4(x4.data(), x1p.data(), K);
+            bench("decode", "before: int4 igemm_s4 (unpacks every call)", shape, ops, "GOPS", runs,
+                  [&] { fast::igemm_s4(1, N, K, x1p.data(), W4p.data(), y.data(), false); },
+                  [&] { return check_int(x4.data(), W4.data(), y.data(), 1, N, K, 32); },
+                  "int4 activations too; the old path re-expands all weights to int8 each call");
+        }
+        std::snprintf(note, sizeof note, "weights %.0f MB, kept 4-bit; offset nibbles + vpmaddubsw", K * N / 2e6);
+        bench("decode", "int4 weights, fused gemm_s8s4", shape, ops, "GOPS", runs,
+              [&] { fast::gemm_s8s4(M, x8.data(), K, W4f, y.data(), N); },
+              [&] { return check_int(x8.data(), W4.data(), y.data(), M, N, K, 32); }, note);
+    }
+}
+
+// Ramanujan-graph sparsity combined with 4-bit weights, and the load-balance
+// question: a d-regular mask gives every block column the same work, while a
+// random mask of the same density does not.
+void run_combo(size_t n, int runs) {
+    const size_t K = n, N = n, b = 64, nb = n / b, M = 1;
+    std::vector<int8_t> W(K * N), x(M * K);
+    std::vector<int32_t> y(M * N);
+    fill_int(W, -8, 7);
+    fill_int(x, -128, 127);
+    const auto Wd = fast::pack_int4_weights(W.data(), K, N, N);
+    bench("combo", "int4 dense decode", sh(M, N, K), 2.0 * M * N * K, "GOPS*", runs,
+          [&] { fast::gemm_s8s4(M, x.data(), K, Wd, y.data(), N); },
+          [&] { return check_int(x.data(), W.data(), y.data(), M, N, K, 32); });
+    for (size_t d : {nb / 4, nb / 8}) {
+        if (d < 2) continue;
+        const auto reg = fast::random_regular_bipartite_mask(nb, d, 3);
+        const auto ber = fast::random_bernoulli_mask(nb, double(d) / nb, 3);
+        for (int which = 0; which < 2; ++which) {
+            const auto& mask = which == 0 ? reg : ber;
+            size_t lo = SIZE_MAX, hi = 0, total = 0;
+            for (size_t j = 0; j < nb; ++j) {
+                size_t c = 0;
+                for (size_t i = 0; i < nb; ++i) c += mask[i * nb + j];
+                lo = std::min(lo, c); hi = std::max(hi, c); total += c;
+            }
+            std::vector<int8_t> Wm(W);
+            for (size_t i = 0; i < nb; ++i)
+                for (size_t j = 0; j < nb; ++j)
+                    if (!mask[i * nb + j])
+                        for (size_t r = 0; r < b; ++r) std::fill_n(&Wm[(i * b + r) * N + j * b], b, int8_t{0});
+            const auto S = fast::make_block_sparse_int4(W.data(), K, N, b, mask);
+            for (auto sched : {fast::Schedule::Contiguous, fast::Schedule::Balanced}) {
+                if (which == 0 && sched == fast::Schedule::Balanced) continue;  // identical for a regular mask
+                char note[200];
+                std::snprintf(note, sizeof note, "%zu blocks stored of %zu; blocks per column %zu to %zu%s", total,
+                              nb * nb, lo, hi, which == 0 ? "; Ramanujan bound checked in tests" : "");
+                const std::string name = std::string(which == 0 ? "Ramanujan mask" : "random mask") + " int4, density 1/" +
+                                         std::to_string(nb / d) +
+                                         (which == 1 ? (sched == fast::Schedule::Balanced ? ", balanced split" : ", even split") : "");
+                bench("combo", name, sh(M, N, K), 2.0 * M * N * K, "GOPS*", runs,
+                      [&] { fast::gemm_s8s4_block_sparse(M, x.data(), K, S, y.data(), N, sched); },
+                      [&] { return check_int(x.data(), Wm.data(), y.data(), M, N, K, 32); }, note);
+            }
+        }
+    }
+}
+
 std::string cpu_name() {
     std::ifstream f("/proc/cpuinfo");
     std::string line;
@@ -342,6 +486,9 @@ int main(int argc, char** argv) {
     if (want("int4")) run_int4(size, runs);
     if (want("strassen")) run_strassen(size * 2, runs);
     if (want("sparse")) run_sparse(size * 2, runs);
+    if (want("tune")) run_tune(size, runs);
+    if (want("decode")) run_decode(size * 4, runs);
+    if (want("combo")) run_combo(size * 4, runs);
 
     bool all_ok = true;
     for (auto& r : g_results) all_ok &= r.verified;

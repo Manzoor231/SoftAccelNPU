@@ -44,14 +44,21 @@ BlockSparseMatrix make_block_sparse(const float* W, size_t K, size_t N, size_t b
     return S;
 }
 
-void sgemm_block_sparse(size_t M, const float* X, size_t ldx, const BlockSparseMatrix& W, float* Y, size_t ldy) {
+void sgemm_block_sparse(size_t M, const float* X, size_t ldx, const BlockSparseMatrix& W, float* Y, size_t ldy,
+                        Schedule schedule) {
     const size_t b = W.block;
     const size_t nb = W.N / b;
     // Threads take whole block columns: each output block column is
     // independent, and a 64-wide GEMM is too small to split further.
-    get_thread_pool().parallel_for(0, nb, [&](size_t j0, size_t j1) {
+    ThreadPool& pool = get_thread_pool();
+    const size_t T = std::max<size_t>(1, pool.num_threads());
+    std::vector<size_t> cost(nb);
+    for (size_t j = 0; j < nb; ++j) cost[j] = W.rows[j].size() + 1;
+    const auto assignment = partition_work(cost, T, schedule);
+    pool.parallel_for(0, T, [&](size_t t0, size_t t1) {
         std::vector<float> gathered;
-        for (size_t j = j0; j < j1; ++j) {
+        for (size_t t = t0; t < t1; ++t)
+        for (size_t j : assignment[t]) {
             const size_t nnz = W.rows[j].size();
             float* y = Y + j * b;
             if (nnz == 0) {
@@ -92,6 +99,14 @@ std::vector<uint8_t> random_regular_bipartite_mask(size_t n, size_t d, uint32_t 
         }
         for (size_t i = 0; i < n; ++i) mask[i * n + relabel[perm[i]]] = 1;
     }
+    return mask;
+}
+
+std::vector<uint8_t> random_bernoulli_mask(size_t n, double p, uint32_t seed) {
+    std::mt19937 rng(seed);
+    std::bernoulli_distribution keep(p);
+    std::vector<uint8_t> mask(n * n);
+    for (auto& m : mask) m = keep(rng) ? 1 : 0;
     return mask;
 }
 

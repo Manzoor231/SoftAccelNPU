@@ -14,6 +14,7 @@
 #include <immintrin.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <vector>
 
@@ -23,9 +24,11 @@ namespace {
 
 constexpr size_t MR = 6;
 constexpr size_t NR = 16;
-constexpr size_t KC = 256;   // K block: one A panel (6 x 256 x 4 B = 6 KB) plus one B panel (16 KB) stay in L1/L2
-constexpr size_t MC = 144;   // rows of A packed at a time (144 x 256 x 4 B = 144 KB, fits a 512 KB L2)
-constexpr size_t NC = 3072;  // columns of B packed at a time (256 x 3072 x 4 B = 3 MB, in L3)
+// Cache blocking. Defaults: KC = 256 keeps one A panel (6 KB) and one B
+// panel (16 KB) in L1/L2; MC = 144 rows of A (144 KB) fit a 512 KB L2;
+// NC = 3072 columns of B (3 MB) sit in L3. npu_lab --group tune searches
+// these values; set_sgemm_blocking changes them for the whole process.
+std::atomic<size_t> g_kc{256}, g_mc{144}, g_nc{3072};
 
 inline size_t round_up(size_t x, size_t m) { return (x + m - 1) / m * m; }
 
@@ -170,6 +173,7 @@ void sgemm_impl(size_t M, size_t N, size_t K, const float* A, size_t lda, const 
         return;
     }
     const size_t threads = pool ? std::max<size_t>(1, pool->num_threads()) : 1;
+    const size_t KC = g_kc.load(), MC = g_mc.load(), NC = g_nc.load();
     std::vector<float> Bp(round_up(std::min(N, NC), NR) * KC);
 
     for (size_t jc = 0; jc < N; jc += NC) {
@@ -225,6 +229,14 @@ void sgemm_impl(size_t M, size_t N, size_t K, const float* A, size_t lda, const 
 void sgemm(size_t M, size_t N, size_t K, const float* A, size_t lda, const float* B, size_t ldb,
            float* C, size_t ldc, bool accumulate) {
     sgemm_impl(M, N, K, A, lda, B, ldb, C, ldc, accumulate, &get_thread_pool());
+}
+
+SgemmBlocking get_sgemm_blocking() { return {g_mc.load(), g_kc.load(), g_nc.load()}; }
+
+void set_sgemm_blocking(const SgemmBlocking& b) {
+    g_mc = std::max<size_t>(MR, b.mc / MR * MR);
+    g_kc = std::max<size_t>(1, b.kc);
+    g_nc = std::max<size_t>(NR, b.nc / NR * NR);
 }
 
 void sgemm_serial(size_t M, size_t N, size_t K, const float* A, size_t lda, const float* B, size_t ldb,

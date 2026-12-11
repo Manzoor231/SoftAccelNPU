@@ -15,3 +15,11 @@ ts	phase	decision	why	evidence	result
 2026-12-11T23:17:00Z	ui	stdlib Python server plus one HTML page, 127.0.0.1 only	no installs on the user's PC; whitelisted params, no shell	tools/npu_ui/, headless Chromium screenshot	tests and charts work
 2026-12-11T23:21:00Z	ci	added npu_lab smoke run and UI server check to CI	keep the new paths and UI from rotting	.github/workflows/c-cpp.yml	steps pass locally
 2026-12-11T23:22:00Z	review	no cross-vendor model available for trail review	skill asks for a different-vendor reviewer	none	skipped, flagged in PR
+2026-12-11T23:36:00Z	start	round 2: partitions, highly composite numbers, AI math methods	user asked for a second round on these topics	thread message 23:34Z	open
+2026-12-11T23:40:00Z	research	read primary sources on Claude zeta bound, OpenAI unit distance, Erdős problem caveats	copy the method (generate, verify, keep), not the headlines	docs/math_review.md section 4	pattern adopted: tests verify, npu_lab scores
+2026-12-11T23:45:00Z	tune	made sgemm block sizes runtime settable and added a verified search, powers of two vs highly composite	test the highly composite hypothesis directly	examples/npu_lab.cpp run_tune	no consistent winner across 5 runs
+2026-12-11T23:50:00Z	tune	kept KC 256 default despite 6-7% win for 512 on the Xeon	Ryzen L1 is 32 KB; a 512-deep B panel fills it; needs a Ryzen run	/tmp ab test, 25 interleaved runs	open: Ryzen run
+2026-12-11T23:46:00Z	int4	fused INT4 decode with offset nibbles and vpmaddubsw, int16 partial sums in groups of 8	decode is memory-bound; bound 8*3840 < 32767 keeps it exact	src/kernels/int4_decode.cpp	0.68 ms vs 3.2 ms FP32
+2026-12-11T23:48:00Z	tests	mutation: allow 9 int16 partial sums	confirm the saturation test is tight	FAIL: gemm_s8s4 extreme values	caught, reverted
+2026-12-11T23:52:00Z	combo	block-sparse INT4 with Ramanujan mask; greedy partition schedule for irregular masks	combine 4-bit storage, regular graph, number partitioning	npu_lab --group combo	0.18 ms at density 1/8; regular vs random equal on 4 threads
+2026-12-11T23:55:00Z	model	simulated thread balance for 4 and 12 threads	cannot measure 12 threads on a 4 vCPU VM	python sim: regular 1.125, random even 1.28-1.60, greedy 1.05-1.09 at T=12	labelled as model in the write-up

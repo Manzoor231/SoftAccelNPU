@@ -19,6 +19,12 @@ void sgemm(size_t M, size_t N, size_t K,
            const float* B, size_t ldb,
            float* C, size_t ldc, bool accumulate);
 
+// Cache-blocking sizes used by sgemm. mc is rounded down to a multiple of 6
+// and nc to a multiple of 16. Not thread-safe against concurrent sgemm calls.
+struct SgemmBlocking { size_t mc, kc, nc; };
+SgemmBlocking get_sgemm_blocking();
+void set_sgemm_blocking(const SgemmBlocking& b);
+
 // Same as sgemm on the calling thread only, for callers that parallelize
 // at a coarser level.
 void sgemm_serial(size_t M, size_t N, size_t K,
@@ -78,8 +84,46 @@ struct BlockSparseMatrix {
 BlockSparseMatrix make_block_sparse(const float* W, size_t K, size_t N, size_t block,
                                     const std::vector<uint8_t>& mask);
 
+// How block columns are split across threads. Contiguous gives each thread
+// the same number of consecutive columns (what parallel_for does). Balanced
+// solves the multiway number-partitioning problem greedily (longest first,
+// onto the least-loaded thread), which matters when columns hold different
+// numbers of blocks. A regular mask (every Ramanujan mask here) has equal
+// columns, so both schedules coincide.
+enum class Schedule { Contiguous, Balanced };
+
 void sgemm_block_sparse(size_t M, const float* X, size_t ldx,
-                        const BlockSparseMatrix& W, float* Y, size_t ldy);
+                        const BlockSparseMatrix& W, float* Y, size_t ldy,
+                        Schedule schedule = Schedule::Contiguous);
+
+// Splits items with the given costs into `parts` lists of item indices.
+std::vector<std::vector<size_t>> partition_work(const std::vector<size_t>& cost, size_t parts, Schedule schedule);
+
+// INT4 weights x INT8 activations, for LLM decode (M = 1 to a few rows).
+// Weights are values in [-8, 7], packed once (offline) into 16-column
+// panels of 4-bit offset nibbles. Exact int32 output. See int4_decode.cpp.
+struct Int4Weights {
+    size_t K = 0, N = 0, Kp = 0, Np = 0;  // Kp: K rounded up to 4; Np: N rounded up to 16
+    std::vector<uint8_t> data;
+};
+Int4Weights pack_int4_weights(const int8_t* W, size_t K, size_t N, size_t ldw);
+void gemm_s8s4(size_t M, const int8_t* A, size_t lda, const Int4Weights& W, int32_t* C, size_t ldc);
+
+// Block-sparse version: same mask format as BlockSparseMatrix, block a
+// multiple of 16. Combines 4-bit storage with block sparsity.
+struct BlockSparseInt4 {
+    size_t K = 0, N = 0, block = 0;
+    std::vector<std::vector<uint32_t>> rows;  // stored block rows per block column
+    std::vector<Int4Weights> cols;            // stacked stored blocks per block column
+};
+BlockSparseInt4 make_block_sparse_int4(const int8_t* W, size_t K, size_t N, size_t block,
+                                       const std::vector<uint8_t>& mask);
+void gemm_s8s4_block_sparse(size_t M, const int8_t* A, size_t lda, const BlockSparseInt4& W,
+                            int32_t* C, size_t ldc, Schedule schedule = Schedule::Contiguous);
+
+// Each entry kept independently with probability p: same expected density
+// as a d-regular mask with p = d / n, but columns hold different counts.
+std::vector<uint8_t> random_bernoulli_mask(size_t n, double p, uint32_t seed);
 
 // A random d-left-regular, d-right-regular bipartite graph on n + n vertices,
 // as the union of d random perfect matchings (seeded). Friedman and later
