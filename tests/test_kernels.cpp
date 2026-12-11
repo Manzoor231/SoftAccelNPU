@@ -5,6 +5,7 @@
 #include "softaccelnpu/ops.h"
 #include "softaccelnpu/tensor.h"
 #include "softaccelnpu/int4_kernel.h"
+#include "softaccelnpu/fastgemm.h"
 #include "../src/kernels/internal_kernels.h"
 
 #include <cmath>
@@ -20,12 +21,15 @@ namespace {
 
 int g_failures = 0;
 int g_checks = 0;
+bool g_verbose = false;  // -v prints passing checks too (the browser UI uses it)
 
 void check(bool ok, const std::string& what) {
     ++g_checks;
     if (!ok) {
         ++g_failures;
         std::printf("FAIL: %s\n", what.c_str());
+    } else if (g_verbose) {
+        std::printf("PASS: %s\n", what.c_str());
     }
 }
 
@@ -229,9 +233,198 @@ void test_gemm_extreme_exact_on_int4_values() {
     }
 }
 
+// ---- fast:: paths (include/softaccelnpu/fastgemm.h) ----
+
+void test_fast_sgemm_ld_and_modes() {
+    // Leading dimensions larger than the logical width, both overwrite and
+    // accumulate modes, and the few-rows branch (M < 6 * threads).
+    for (const Shape& s : kShapes) {
+        const size_t lda = s.K + 3, ldb = s.N + 5, ldc = s.N + 7;
+        std::vector<float> A(s.M * lda), B(s.K * ldb), C(s.M * ldc), C0;
+        fill_fp32(A.data(), A.size());
+        fill_fp32(B.data(), B.size());
+        fill_fp32(C.data(), C.size());
+        C0 = C;
+        std::vector<float> Ad(s.M * s.K), Bd(s.K * s.N);
+        for (size_t m = 0; m < s.M; ++m) for (size_t k = 0; k < s.K; ++k) Ad[m * s.K + k] = A[m * lda + k];
+        for (size_t k = 0; k < s.K; ++k) for (size_t n = 0; n < s.N; ++n) Bd[k * s.N + n] = B[k * ldb + n];
+        auto want = ref_gemm_fp32(Ad.data(), Bd.data(), s.M, s.N, s.K);
+
+        fast::sgemm(s.M, s.N, s.K, A.data(), lda, B.data(), ldb, C.data(), ldc, false);
+        bool ok = true;
+        for (size_t m = 0; m < s.M; ++m) {
+            for (size_t n = 0; n < s.N; ++n)
+                ok &= std::fabs(C[m * ldc + n] - want[m * s.N + n]) <= 1e-5 * s.K + 1e-6;
+            for (size_t n = s.N; n < ldc; ++n) ok &= C[m * ldc + n] == C0[m * ldc + n];  // padding untouched
+        }
+        check(ok, "fast::sgemm overwrite " + shape_str(s));
+
+        C = C0;
+        fast::sgemm(s.M, s.N, s.K, A.data(), lda, B.data(), ldb, C.data(), ldc, true);
+        ok = true;
+        for (size_t m = 0; m < s.M; ++m)
+            for (size_t n = 0; n < s.N; ++n)
+                ok &= std::fabs(C[m * ldc + n] - (C0[m * ldc + n] + want[m * s.N + n])) <= 1e-5 * s.K + 1e-5;
+        check(ok, "fast::sgemm accumulate " + shape_str(s));
+    }
+}
+
+void test_fast_igemm_s8_full_range() {
+    // Full int8 range including -128, plus K past the 512 block and odd K.
+    const Shape extra[] = {{3, 40, 1025}, {50, 33, 513}, {7, 7, 2}};
+    std::vector<Shape> shapes(std::begin(kShapes), std::end(kShapes));
+    shapes.insert(shapes.end(), std::begin(extra), std::end(extra));
+    for (const Shape& s : shapes) {
+        std::vector<int8_t> A(s.M * s.K), B(s.K * s.N);
+        fill_int(A.data(), A.size(), -128, 127);
+        fill_int(B.data(), B.size(), -128, 127);
+        A[0] = -128; B[0] = -128;
+        std::vector<int32_t> C(s.M * s.N, 99);
+        fast::igemm_s8(s.M, s.N, s.K, A.data(), s.K, B.data(), s.N, C.data(), s.N, false);
+        auto want = ref_gemm_int(A.data(), B.data(), s.M, s.N, s.K);
+        std::string where;
+        { bool ok_ = equal_int(C.data(), want, &where); check(ok_, "fast::igemm_s8 " + shape_str(s) + " " + where); }
+        fast::igemm_s8(s.M, s.N, s.K, A.data(), s.K, B.data(), s.N, C.data(), s.N, true);
+        for (auto& w : want) w *= 2;
+        { bool ok_ = equal_int(C.data(), want, &where); check(ok_, "fast::igemm_s8 accumulate " + shape_str(s) + " " + where); }
+    }
+}
+
+void test_fast_igemm_s16_wraps_exactly() {
+    // All -32768: each vpmaddwd pair overflows int32 (2 * 2^30 = 2^31) and
+    // the running sum wraps, but the true result 2^30 * K fits in int32 for
+    // K = 1, and for K = 2 the true value 2^31 does not fit, so it must come
+    // back as the value modulo 2^32: -2^31.
+    for (size_t K : {size_t{1}, size_t{2}}) {
+        std::vector<int16_t> A(K, -32768), B(K * 3, -32768);
+        std::vector<int32_t> C(3);
+        fast::igemm_s16(1, 3, K, A.data(), K, B.data(), 3, C.data(), 3, false);
+        const int64_t truth = int64_t{1} << (30 + (K == 2 ? 1 : 0));
+        const int32_t want = static_cast<int32_t>(static_cast<uint32_t>(truth));
+        check(C[0] == want && C[1] == want && C[2] == want, "fast::igemm_s16 mod 2^32, K=" + std::to_string(K));
+    }
+    // Random int16 values small enough that results fit.
+    for (const Shape& s : kShapes) {
+        std::vector<int16_t> A(s.M * s.K), B(s.K * s.N);
+        std::uniform_int_distribution<int> d(-2000, 2000);
+        for (auto& x : A) x = static_cast<int16_t>(d(rng()));
+        for (auto& x : B) x = static_cast<int16_t>(d(rng()));
+        std::vector<int32_t> C(s.M * s.N);
+        fast::igemm_s16(s.M, s.N, s.K, A.data(), s.K, B.data(), s.N, C.data(), s.N, false);
+        bool ok = true;
+        for (size_t m = 0; m < s.M; ++m)
+            for (size_t n = 0; n < s.N; ++n) {
+                int64_t w = 0;
+                for (size_t k = 0; k < s.K; ++k) w += int64_t{A[m * s.K + k]} * B[k * s.N + n];
+                ok &= C[m * s.N + n] == w;
+            }
+        check(ok, "fast::igemm_s16 " + shape_str(s));
+    }
+}
+
+void test_fast_igemm_s4() {
+    for (const Shape& s : kShapes) {
+        std::vector<int8_t> A(s.M * s.K), B(s.K * s.N);
+        fill_int(A.data(), A.size(), -8, 7);
+        fill_int(B.data(), B.size(), -8, 7);
+        std::vector<uint8_t> Ap((A.size() + 1) / 2), Bp((B.size() + 1) / 2);
+        pack_int4(A.data(), Ap.data(), A.size());
+        pack_int4(B.data(), Bp.data(), B.size());
+        std::vector<int32_t> C(s.M * s.N);
+        fast::igemm_s4(s.M, s.N, s.K, Ap.data(), Bp.data(), C.data(), false);
+        std::string where;
+        bool ok_ = equal_int(C.data(), ref_gemm_int(A.data(), B.data(), s.M, s.N, s.K), &where);
+        check(ok_, "fast::igemm_s4 " + shape_str(s) + " " + where);
+    }
+}
+
+void test_strassen_fp32_error_bound() {
+    // Strassen trades accuracy for multiplies. The check: its max error is
+    // within 8x per level of the plain kernel's error on the same inputs, and
+    // under an absolute bound. Odd sizes must fall back to the plain kernel.
+    const Shape shapes[] = {{256, 256, 256}, {512, 384, 640}, {130, 150, 270}, {255, 256, 256}};
+    for (const Shape& s : shapes) {
+        std::vector<float> A(s.M * s.K), B(s.K * s.N), C1(s.M * s.N), C2(s.M * s.N);
+        fill_fp32(A.data(), A.size());
+        fill_fp32(B.data(), B.size());
+        auto want = ref_gemm_fp32(A.data(), B.data(), s.M, s.N, s.K);
+        fast::sgemm(s.M, s.N, s.K, A.data(), s.K, B.data(), s.N, C1.data(), s.N, false);
+        for (int levels : {1, 2}) {
+            fast::sgemm_strassen(s.M, s.N, s.K, A.data(), s.K, B.data(), s.N, C2.data(), s.N, levels, 64);
+            double e_plain = 0, e_str = 0;
+            for (size_t i = 0; i < want.size(); ++i) {
+                e_plain = std::max(e_plain, std::fabs(C1[i] - want[i]));
+                e_str = std::max(e_str, std::fabs(C2[i] - want[i]));
+            }
+            const bool ok = e_str <= std::max(8.0 * levels * e_plain, 1e-6) && e_str <= 1e-5 * s.K * (1 << (2 * levels));
+            check(ok, "sgemm_strassen L" + std::to_string(levels) + " " + shape_str(s) + " err " +
+                          std::to_string(e_str) + " vs plain " + std::to_string(e_plain));
+        }
+    }
+}
+
+void test_strassen_int8_exact() {
+    const Shape shapes[] = {{256, 256, 256}, {512, 384, 640}, {130, 150, 270}, {255, 256, 256}, {64, 64, 64}};
+    for (const Shape& s : shapes) {
+        std::vector<int8_t> A(s.M * s.K), B(s.K * s.N);
+        fill_int(A.data(), A.size(), -128, 127);
+        fill_int(B.data(), B.size(), -128, 127);
+        auto want = ref_gemm_int(A.data(), B.data(), s.M, s.N, s.K);
+        for (int levels : {1, 2, 3}) {
+            std::vector<int32_t> C(s.M * s.N);
+            fast::igemm_strassen_s8(s.M, s.N, s.K, A.data(), B.data(), C.data(), levels, 16);
+            std::string where;
+            bool ok_ = equal_int(C.data(), want, &where);
+            check(ok_, "igemm_strassen_s8 L" + std::to_string(levels) + " " + shape_str(s) + " " + where);
+        }
+    }
+}
+
+void test_block_sparse_matches_masked_dense() {
+    const size_t M = 37, K = 256, N = 192, b = 32;
+    const size_t kb = K / b, nb = N / b;
+    std::vector<float> X(M * K), W(K * N), Y(M * N);
+    fill_fp32(X.data(), X.size());
+    fill_fp32(W.data(), W.size());
+    std::vector<uint8_t> mask(kb * nb);
+    for (size_t i = 0; i < mask.size(); ++i) mask[i] = (i * 7 + 3) % 3 == 0;
+    for (size_t j = 0; j < nb; ++j) mask[0 * nb + j] = j == 0 ? 0 : mask[j];  // column 0 may be empty
+    for (size_t i = 0; i < kb; ++i) mask[i * nb + 0] = 0;                   // column 0 empty
+    std::vector<float> Wm(W);
+    for (size_t i = 0; i < kb; ++i)
+        for (size_t j = 0; j < nb; ++j)
+            if (!mask[i * nb + j])
+                for (size_t r = 0; r < b; ++r)
+                    for (size_t c = 0; c < b; ++c) Wm[(i * b + r) * N + j * b + c] = 0.0f;
+    auto S = fast::make_block_sparse(W.data(), K, N, b, mask);
+    fast::sgemm_block_sparse(M, X.data(), K, S, Y.data(), N);
+    auto want = ref_gemm_fp32(X.data(), Wm.data(), M, N, K);
+    std::string where;
+    bool ok_ = close_fp32(Y.data(), want, K, &where);
+    check(ok_, "sgemm_block_sparse vs masked dense " + where);
+}
+
+void test_expander_mask_is_regular_and_near_ramanujan() {
+    const size_t n = 64, d = 8;
+    auto mask = fast::random_regular_bipartite_mask(n, d, 42);
+    bool regular = true;
+    for (size_t i = 0; i < n; ++i) {
+        size_t r = 0, c = 0;
+        for (size_t j = 0; j < n; ++j) { r += mask[i * n + j]; c += mask[j * n + i]; }
+        regular &= r == d && c == d;
+    }
+    check(regular, "expander mask is d-regular on both sides");
+    const double s2 = fast::second_singular_value(mask, n);
+    const double bound = 2.0 * std::sqrt(static_cast<double>(d - 1));
+    // Random regular graphs are near-Ramanujan; allow 10% slack for finite n.
+    check(s2 <= 1.1 * bound, "expander second singular value " + std::to_string(s2) + " vs Ramanujan bound " +
+                                 std::to_string(bound));
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    g_verbose = argc > 1 && std::string(argv[1]) == "-v";
     test_gemm_tiled_fp32();
     test_gemm_tiled_large_square();
     test_scalar_kernel_matches_avx2();
@@ -239,6 +432,14 @@ int main() {
     test_int4_pack_roundtrip();
     test_gemm_int4();
     test_gemm_extreme_exact_on_int4_values();
+    test_fast_sgemm_ld_and_modes();
+    test_fast_igemm_s8_full_range();
+    test_fast_igemm_s16_wraps_exactly();
+    test_fast_igemm_s4();
+    test_strassen_fp32_error_bound();
+    test_strassen_int8_exact();
+    test_block_sparse_matches_masked_dense();
+    test_expander_mask_is_regular_and_near_ramanujan();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

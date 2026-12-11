@@ -28,13 +28,20 @@ Run run_profiler.bat from the repository root.
 
 🖥️ Performance Snapshot
 
-Measured with `build/bin/measured_bench` (median of 5 runs, every output verified). Cloud VM, Intel Xeon @ 2.10 GHz, 4 threads; Ryzen 5 3600 numbers still to be re-measured.
+Measured with `build/bin/npu_lab --runs 7` (median of 7 runs, every output checked against a reference) on 2026-12-11. Cloud VM, Intel Xeon @ 2.10 GHz, 4 threads, AVX2 code. The VM is noisy, so treat these as provisional; Ryzen 5 3600 numbers are still to be measured.
 
-| Mode | Shape | Measured throughput |
-|------|-------|---------------------|
-| FP32 (AVX2 tiled) | 1024³ | 73–120 GFLOPS |
-| INT8 (AVX2) | 1024³ | 33–51 GOPS |
-| INT4 (quantized, scalar kernel) | 1024×1024×256 | 1.4–1.5 GOPS |
+| Mode | Shape | Before (old kernel) | Now |
+|------|-------|---------------------|-----|
+| FP32 GEMM (packed AVX2) | 1024³ | 128 GFLOPS | 205 GFLOPS |
+| FP32, one row (LLM decode) | 1×1024×1024 | 1.1 GFLOPS | 7.5 GFLOPS |
+| INT8 GEMM (vpmaddwd, exact) | 1024³ | 57 GOPS | 197 GOPS |
+| INT4 GEMM (exact) | 1024³ | 1.7 GOPS at 256³ | 112 GOPS |
+
+Opt-in experiments (Strassen-Winograd, Ramanujan-graph block sparsity) and the math behind each change: [docs/math_review.md](docs/math_review.md).
+
+🧪 Browser lab
+
+Build, then run `python tools/npu_ui/server.py` and open http://127.0.0.1:8765. It runs the correctness tests and the verified benchmark on your machine and charts the results. Python standard library only; it listens on 127.0.0.1.
 
 🛠️ Architecture Overview
 

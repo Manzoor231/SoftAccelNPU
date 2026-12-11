@@ -56,3 +56,6 @@ endif()
 
 add_executable(measured_bench measured_bench.cpp)
 target_link_libraries(measured_bench PRIVATE softaccelnpu_core)
+
+add_executable(npu_lab npu_lab.cpp)
+target_link_libraries(npu_lab PRIVATE softaccelnpu_core)

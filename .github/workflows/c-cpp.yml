@@ -31,5 +31,17 @@ jobs:
     - name: Kernel tests (optimized kernels vs reference)
       run: ctest --test-dir build --output-on-failure
 
+    - name: Benchmark smoke run (every timed output checked, small sizes)
+      run: ./build/bin/npu_lab --size 256 --runs 1
+
+    - name: Browser UI server answers
+      run: |
+        python3 tools/npu_ui/server.py --no-browser --port 8765 &
+        SERVER_PID=$!
+        sleep 2
+        curl -sf http://127.0.0.1:8765/ | grep -q "SoftAccelNPU lab"
+        curl -sf -X POST http://127.0.0.1:8765/api/tests | grep -q '"exit_code": 0'
+        kill "$SERVER_PID"
+
     - name: Python scripts compile
-      run: python3 -m py_compile scripts/*.py examples/*.py tools/*.py
+      run: python3 -m py_compile scripts/*.py examples/*.py tools/*.py tools/npu_ui/*.py

@@ -1,0 +1,17 @@
+ts	phase	decision	why	evidence	result
+2026-12-11T23:07:00Z	start	built on PR 2 branch, not main	PR 2 holds the tests and CI this work depends on and is not merged yet	branch claude/project-thread-ls2cg0 from e345051	open
+2026-12-11T23:09:00Z	baseline	measured before touching code	need a before number from the same tool	measured_bench: FP32 98, INT8 57, INT4 1.5 G/s	baseline recorded
+2026-12-11T23:10:00Z	fp32	replaced exact-tile-only dispatch with BLIS packing	256 rows per thread is not a multiple of 6, so every thread ended in scalar code	src/kernels/fast_sgemm.cpp	tests green
+2026-12-11T23:11:00Z	int8	vpmaddwd instead of vpmulld; rejected vpmaddubsw	vpmaddubsw overflows int16 for full int8 range; sign trick costs the gain back on AVX2	src/kernels/fast_igemm.cpp, docs/math_review.md section 1	exact for -128..127
+2026-12-11T23:12:00Z	int8	no overflow checks; int32 adds wrap through uint32	arithmetic mod 2^32 is a ring, final result exact when it fits	test fast::igemm_s16 mod 2^32	tests green
+2026-12-11T23:12:30Z	int4	unpack to int8 once, then the INT8 kernel	old kernel decoded nibbles in the MNK loop	src/kernels/int4_avx2.cpp	1.7 to 112 GOPS
+2026-12-11T23:13:00Z	strassen	added Winograd variant, FP32 and integer, opt-in	7 of 8 multiplies; integer version is exact with int16 operands for 3 levels	src/ops/strassen.cpp	tests green
+2026-12-11T23:13:30Z	expander	added Ramanujan-graph block mask and block-sparse GEMM	published RBGP results; blocks keep the dense kernel busy	src/ops/expander.cpp, arXiv 2006.13486	exact vs masked dense
+2026-12-11T23:14:00Z	tests	mutation check: broke one Strassen output formula	confirm the new tests catch a wrong formula	FAIL lines for igemm_strassen_s8 and sgemm_strassen	18 failures, then reverted
+2026-12-11T23:15:00Z	perf	parallelized Strassen additions, uninitialized temporaries, block-sparse split by block column, small-M path	first lab run: sparse 1.4x not 4x, GEMV 2 GFLOPS, Strassen 2x slower	npu_lab runs in transcript	sparse 3.8x and 7.4x, GEMV 7x
+2026-12-11T23:16:00Z	strassen	kept opt-in after it stayed slower	extra memory passes cost more than one eighth of the multiplies on 4 cores	docs/results/cloud-xeon-4vcpu-2026-12-11.json	negative result recorded
+2026-12-11T23:19:00Z	measure	investigated measured_bench vs npu_lab gap for INT8	same kernel measured 16 ms vs 9 ms	/tmp scratch runs with and without warmup	VM flips between two speeds; not reproducible by warmup
+2026-12-11T23:20:00Z	measure	added warmup, checklist item 8, compare only within a run	fix the reporting rule since the VM noise cannot be fixed	docs/benchmark_checklist.md item 8	open: Ryzen run needed
+2026-12-11T23:17:00Z	ui	stdlib Python server plus one HTML page, 127.0.0.1 only	no installs on the user's PC; whitelisted params, no shell	tools/npu_ui/, headless Chromium screenshot	tests and charts work
+2026-12-11T23:21:00Z	ci	added npu_lab smoke run and UI server check to CI	keep the new paths and UI from rotting	.github/workflows/c-cpp.yml	steps pass locally
+2026-12-11T23:22:00Z	review	no cross-vendor model available for trail review	skill asks for a different-vendor reviewer	none	skipped, flagged in PR

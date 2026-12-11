@@ -9,3 +9,4 @@ Answer these before a performance number goes into a PR, README or doc. Adapted 
 5. **Was it tuned and comparable?** Release build, same flags, same shapes and thread count on both sides of a comparison.
 6. **Does it matter end to end?** Next to a kernel number, give its share of the full model step it belongs to.
 7. **Where did it run?** CPU model, thread count, load (`uptime`), date.
+8. **Is the machine steady?** Warm the CPU up before timing (both benchmark programs do). Compare two paths inside one process run, back to back, not across runs. On the 4-vCPU cloud VM used on 2026-12-11, the same INT8 1024³ call took about 9 ms in some processes and 16 ms in others, with no code change, so absolute numbers from that VM are provisional.

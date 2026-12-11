@@ -14,18 +14,18 @@ Before quoting a number, follow the checklist in [benchmark_checklist.md](benchm
 
 ## Results
 
-Measured on 2026-12-11 in a shared cloud VM (Intel Xeon @ 2.10 GHz, 4 hardware threads). The VM is noisy, so the table gives the range across two sessions of 5 runs each. Numbers on an AMD Ryzen 5 3600 have not been re-measured yet; run the command above on that machine and add a row.
+See [math_review.md](math_review.md) for the current table (2026-12-11, cloud VM, provisional) and [results/](results/) for raw JSON from `npu_lab --json`. Both benchmark programs check every timed run against a reference.
 
-| Kernel | Shape (M x N x K) | Median throughput | Range across runs |
-|--------|-------------------|-------------------|-------------------|
-| FP32 `gemm_tiled` (AVX2 6x16 micro-kernel) | 1024 x 1024 x 1024 | 73 to 120 GFLOPS | 56 to 128 GFLOPS |
-| INT8 `gemm_int8` (AVX2) | 1024 x 1024 x 1024 | 33 to 51 GOPS | 31 to 52 GOPS |
-| INT4 `gemm_extreme` (quantize + scalar INT4 GEMM) | 1024 x 1024 x 256 | 1.4 to 1.5 GOPS | 1.3 to 1.6 GOPS |
+```bash
+./build/bin/npu_lab --runs 7          # every path, old and new, side by side
+./build/bin/measured_bench 5          # the three public GemmOps entry points
+```
+
+Numbers on an AMD Ryzen 5 3600 have not been measured yet.
 
 ## What limits each kernel
 
-- **FP32:** the 6x16 FMA micro-kernel handles full tiles; partial tiles fall back to scalar loops. The theoretical AVX2 FMA peak of this VM is roughly 32 FLOP per cycle per core.
-- **INT8:** widens to 32-bit and multiplies with `_mm256_mullo_epi32`, which is slow. A `_mm256_maddubs_epi16` / `_mm256_madd_epi16` kernel is the obvious next step.
-- **INT4:** the kernel unpacks nibbles one at a time with no SIMD, and the timing includes quantizing both inputs. It exists for correctness today, not speed.
-
-Zero-skipping ("4D-V") is not implemented in any compute kernel, so there is no measured sparse speedup to report.
+- **FP32:** packed 6x16 FMA kernel on every tile. Peak is 32 FLOP per cycle per core (two FMA ports, 8 lanes).
+- **FP32 one row:** memory bandwidth; each weight is read once for 2 FLOP.
+- **INT8:** `vpmaddwd`, 16 multiply-adds per instruction. `vpmaddubsw` (32) overflows int16 for the full int8 range; AVX-VNNI CPUs could use `vpdpbusd`.
+- **INT4:** unpacks to int8 once, then the INT8 kernel. A table-lookup kernel (T-MAC) is the next step.

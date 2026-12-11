@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SoftAccelNPU lab</title>
+<style>
+  :root {
+    --surface-0: #f6f6f4; --surface-1: #ffffff; --border: #e2e2de;
+    --text-primary: #191919; --text-secondary: #666666;
+    --before: #8a8a8a; --after: #257de0; --experiment: #f47230;
+    --good: #008a17; --critical: #d62d2e; --grid: #ececec;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --surface-0: #111111; --surface-1: #191919; --border: #2e2e2e;
+      --text-primary: #efefef; --text-secondary: #9c9c9c;
+      --before: #8f8f8f; --after: #338ced; --experiment: #e76624;
+      --good: #0aac23; --critical: #eb6263; --grid: #2a2a2a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+         background: var(--surface-0); color: var(--text-primary); }
+  header { padding: 20px 28px 8px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 0 0 12px; }
+  .sub { color: var(--text-secondary); margin: 0; }
+  main { padding: 8px 28px 40px; display: grid; gap: 16px; max-width: 1200px; }
+  .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+  label { display: grid; gap: 4px; font-size: 12px; color: var(--text-secondary); }
+  select, input { font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border);
+                  background: var(--surface-1); color: var(--text-primary); }
+  button { font: inherit; padding: 7px 14px; border-radius: 6px; border: 1px solid var(--after);
+           background: var(--after); color: #fff; cursor: pointer; }
+  button.secondary { background: transparent; color: var(--after); }
+  button:disabled { opacity: .5; cursor: wait; }
+  .status { color: var(--text-secondary); min-height: 1.5em; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 99px;
+          border: 1px solid var(--border); font-size: 12px; }
+  .ok { color: var(--good); } .bad { color: var(--critical); }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--text-secondary); font-weight: 600; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .legend { display: flex; gap: 16px; font-size: 12px; color: var(--text-secondary); margin-bottom: 8px; }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+  .group-title { font-weight: 600; margin: 14px 0 4px; }
+  .note { color: var(--text-secondary); font-size: 12px; }
+  #tip { position: fixed; pointer-events: none; background: var(--surface-1); color: var(--text-primary);
+         border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-size: 12px;
+         box-shadow: 0 2px 10px rgba(0,0,0,.15); display: none; max-width: 340px; }
+  .checks { max-height: 260px; overflow: auto; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+  .ideas td:first-child { white-space: nowrap; font-weight: 600; }
+  svg text { fill: var(--text-secondary); font-size: 11px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>SoftAccelNPU lab</h1>
+  <p class="sub" id="info">Software NPU on your CPU. Every number below comes from a run whose output was checked against a reference.</p>
+</header>
+<main>
+  <section class="card">
+    <h2>Run on this computer</h2>
+    <div class="controls">
+      <button id="btn-tests">Run correctness tests</button>
+      <label>Benchmark group
+        <select id="group">
+          <option value="all">all</option><option value="fp32">fp32</option><option value="int8">int8</option>
+          <option value="int4">int4</option><option value="strassen">strassen (2x size)</option>
+          <option value="sparse">sparse (2x size)</option>
+        </select></label>
+      <label>Size n<select id="size"><option>256</option><option>512</option><option selected>1024</option><option>2048</option></select></label>
+      <label>Runs<input id="runs" type="number" min="1" max="50" value="5" style="width:70px"></label>
+      <label style="flex-direction:row;display:flex;gap:6px;align-items:center"><input id="save" type="checkbox"> save to docs/results</label>
+      <button id="btn-lab">Run benchmark</button>
+    </div>
+    <p class="status" id="status"></p>
+  </section>
+
+  <section class="card" id="tests-card" hidden>
+    <h2>Correctness tests <span id="tests-pill" class="pill"></span></h2>
+    <div class="checks" id="checks"></div>
+  </section>
+
+  <section class="card">
+    <h2 id="bench-title">Benchmark results</h2>
+    <p class="note" id="bench-meta"></p>
+    <div class="legend">
+      <span><span class="swatch" style="background:var(--before)"></span>before (old kernel)</span>
+      <span><span class="swatch" style="background:var(--after)"></span>after (new kernel)</span>
+      <span><span class="swatch" style="background:var(--experiment)"></span>experiment (Strassen, Ramanujan sparsity)</span>
+    </div>
+    <div id="chart"></div>
+    <details style="margin-top:12px"><summary>Table view</summary><div id="table"></div></details>
+    <p class="note">Rates marked * divide the classical 2n&sup3; operation count by time, so a path that does less work (Strassen, sparse) shows as faster. Sparse results are exact against the masked dense product; whether a model keeps its accuracy with that mask is a training question.</p>
+  </section>
+
+  <section class="card">
+    <h2>Saved runs</h2>
+    <div id="saved" class="note">Loading…</div>
+  </section>
+
+  <section class="card">
+    <h2>Math ideas and their status</h2>
+    <table class="ideas">
+      <thead><tr><th>Idea</th><th>What it is</th><th>Status here</th></tr></thead>
+      <tbody>
+        <tr><td>Packing + vector tails</td><td>Copy A and B into zero-padded panels so every tile runs the 6x16 FMA kernel.</td><td>Default FP32 path. Tested.</td></tr>
+        <tr><td>vpmaddwd INT8</td><td>16 exact multiply-adds per instruction instead of 8 (vpmulld).</td><td>Default INT8 path. Exact for all int8 values.</td></tr>
+        <tr><td>Arithmetic mod 2<sup>32</sup></td><td>Integer sums are ring operations mod 2<sup>32</sup>, so wrapped partial sums still give the exact final result when it fits in int32.</td><td>Used in INT8/INT16 and integer Strassen. Tested with forced overflow.</td></tr>
+        <tr><td>Strassen-Winograd</td><td>7 multiplies instead of 8 per 2x2 block split.</td><td>Opt-in. Integer version is exact. Speed gain not shown yet on the cloud VM; see docs/math_review.md.</td></tr>
+        <tr><td>Ramanujan-graph sparsity</td><td>Block mask from an optimal spectral expander, so a sparse layer still mixes all inputs.</td><td>Kernel + Ramanujan-bound check. Speed scales with density. Accuracy needs training.</td></tr>
+        <tr><td>CRT / Ozaki scheme II</td><td>High-precision products from several small-integer GEMMs and the Chinese Remainder Theorem.</td><td>Research note only.</td></tr>
+        <tr><td>Table lookup (T-MAC)</td><td>Replace low-bit multiplies with vpshufb lookups.</td><td>Next step for INT4/INT2 weights.</td></tr>
+      </tbody>
+    </table>
+  </section>
+</main>
+<div id="tip"></div>
+<script>
+const $ = (id) => document.getElementById(id);
+const tip = $("tip");
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+function kind(r) {
+  if (r.group === "strassen" || r.group === "sparse") return r.name.includes("classical") || r.name.includes("dense") ? "before" : "experiment";
+  return r.name.startsWith("before") ? "before" : "after";
+}
+
+function renderBench(data) {
+  $("bench-title").textContent = data.file ? "Benchmark results: " + data.file : "Benchmark results";
+  $("bench-meta").innerHTML = `${esc(data.cpu)} &middot; ${data.threads} threads &middot; ${data.runs} runs per case, median shown &middot; ${esc(data.date)} &middot; ` +
+    (data.all_verified ? '<span class="ok">&#10003; every timed run matched the reference</span>' : '<span class="bad">&#10007; output mismatch, numbers invalid</span>');
+  const groups = [...new Set(data.results.map((r) => r.group))];
+  const chart = $("chart");
+  chart.innerHTML = "";
+  for (const g of groups) {
+    const rows = data.results.filter((r) => r.group === g);
+    const max = Math.max(...rows.map((r) => r.rate)) * 1.08;
+    const labelW = 300, barW = 520, rowH = 26, w = labelW + barW + 90, h = rows.length * rowH + 22;
+    const title = document.createElement("div");
+    title.className = "group-title";
+    title.textContent = g + " (" + rows[0].unit + ")";
+    chart.appendChild(title);
+    const svgNS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+    svg.setAttribute("width", "100%");
+    svg.style.maxWidth = w + "px";
+    // recessive gridlines
+    for (let t = 0; t <= 4; t++) {
+      const x = labelW + (barW * t) / 4;
+      svg.insertAdjacentHTML("beforeend", `<line x1="${x}" x2="${x}" y1="0" y2="${h - 18}" stroke="var(--grid)"/>` +
+        `<text x="${x}" y="${h - 4}" text-anchor="middle">${(max * t / 4).toFixed(0)}</text>`);
+    }
+    rows.forEach((r, i) => {
+      const y = i * rowH + 4, len = Math.max(2, (r.rate / max) * barW);
+      const k = kind(r);
+      const color = k === "before" ? "var(--before)" : k === "after" ? "var(--after)" : "var(--experiment)";
+      const label = r.name.length > 46 ? r.name.slice(0, 45) + "…" : r.name;
+      const g2 = document.createElementNS(svgNS, "g");
+      g2.innerHTML =
+        `<rect x="0" y="${y - 2}" width="${w}" height="${rowH}" fill="transparent"/>` +
+        `<text x="${labelW - 8}" y="${y + 13}" text-anchor="end" style="fill:var(--text-primary)">${esc(label)}</text>` +
+        `<path d="M${labelW},${y + 2} h${len - 4} a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-${len - 4} z" fill="${color}"/>` +
+        `<text x="${labelW + len + 6}" y="${y + 13}" style="fill:var(--text-primary)">${r.rate.toFixed(1)}${r.verified ? "" : " ✗"}</text>`;
+      g2.addEventListener("mousemove", (e) => {
+        tip.style.display = "block";
+        tip.style.left = e.clientX + 14 + "px";
+        tip.style.top = e.clientY + 10 + "px";
+        tip.innerHTML = `<b>${esc(r.name)}</b><br>${esc(r.shape)}<br>${r.rate.toFixed(2)} ${esc(r.unit)}<br>` +
+          `median ${r.median_ms.toFixed(2)} ms (range ${r.min_ms.toFixed(2)} to ${r.max_ms.toFixed(2)})<br>` +
+          `output: ${r.verified ? "matched reference" : "MISMATCH"}, max error ${Number(r.max_err).toExponential(2)}` +
+          (r.note ? `<br><span style="color:var(--text-secondary)">${esc(r.note)}</span>` : "");
+      });
+      g2.addEventListener("mouseleave", () => (tip.style.display = "none"));
+      svg.appendChild(g2);
+    });
+    chart.appendChild(svg);
+  }
+  $("table").innerHTML = "<table><thead><tr><th>group</th><th>path</th><th>shape</th><th>rate</th><th>median ms</th><th>range ms</th><th>output</th><th>max err</th><th>note</th></tr></thead><tbody>" +
+    data.results.map((r) => `<tr><td>${esc(r.group)}</td><td>${esc(r.name)}</td><td>${esc(r.shape)}</td><td class="num">${r.rate.toFixed(2)} ${esc(r.unit)}</td>` +
+      `<td class="num">${r.median_ms.toFixed(2)}</td><td class="num">${r.min_ms.toFixed(2)} to ${r.max_ms.toFixed(2)}</td>` +
+      `<td class="${r.verified ? "ok" : "bad"}">${r.verified ? "ok" : "MISMATCH"}</td><td class="num">${Number(r.max_err).toExponential(2)}</td><td class="note">${esc(r.note || "")}</td></tr>`).join("") +
+    "</tbody></table>";
+}
+
+async function loadSaved(select) {
+  const list = await (await fetch("/api/saved")).json();
+  if (!list.length) { $("saved").textContent = "No saved runs yet. Tick 'save to docs/results' before running."; return; }
+  $("saved").innerHTML = list.map((d, i) => `<button class="secondary" data-i="${i}" style="margin:0 6px 6px 0">${esc(d.file)}</button>`).join("");
+  $("saved").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => renderBench(list[b.dataset.i])));
+  if (select) renderBench(list[list.length - 1]);
+}
+
+function busy(on, msg) {
+  $("btn-tests").disabled = on; $("btn-lab").disabled = on;
+  $("status").textContent = msg || "";
+}
+
+$("btn-tests").addEventListener("click", async () => {
+  busy(true, "Running tests…");
+  const d = await (await fetch("/api/tests", { method: "POST" })).json();
+  busy(false, d.error || "");
+  if (d.error) return;
+  $("tests-card").hidden = false;
+  const failed = d.checks.filter((c) => !c.ok).length;
+  $("tests-pill").innerHTML = failed ? `<span class="bad">&#10007; ${failed} failed</span>` : `<span class="ok">&#10003; ${esc(d.summary)}</span>`;
+  $("checks").innerHTML = d.checks.map((c) => `<div class="${c.ok ? "" : "bad"}">${c.ok ? "&#10003;" : "&#10007;"} ${esc(c.name)}</div>`).join("");
+});
+
+$("btn-lab").addEventListener("click", async () => {
+  const q = new URLSearchParams({ group: $("group").value, size: $("size").value, runs: $("runs").value, save: $("save").checked ? "1" : "0" });
+  busy(true, "Benchmark running. Close other heavy apps for steadier numbers…");
+  const t0 = performance.now();
+  const d = await (await fetch("/api/lab?" + q, { method: "POST" })).json();
+  busy(false, d.error ? d.error : `Finished in ${((performance.now() - t0) / 1000).toFixed(1)} s` + (d.saved_as ? `, saved as ${d.saved_as}` : ""));
+  if (!d.error) renderBench(d);
+  if (d.saved_as) loadSaved(false);
+});
+
+(async () => {
+  try {
+    const info = await (await fetch("/api/info")).json();
+    $("info").textContent += ` Platform: ${info.platform}.` + (info.npu_lab ? "" : " npu_lab is not built yet: run the CMake build first.");
+  } catch (e) { $("info").textContent += " (server not reachable)"; }
+  loadSaved(true);
+})();
+</script>
+</body>
+</html>

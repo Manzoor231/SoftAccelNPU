@@ -14,8 +14,10 @@ Sanitizer build: add `-DSOFTACCEL_SANITIZE=ON` (use a separate build dir). CI ru
 
 ## Rules that need judgment (everything else is enforced by CI)
 
-- Never print, document or commit a performance number that `build/bin/measured_bench` (or a run with the same output verification) did not produce. Follow `docs/benchmark_checklist.md`.
+- Never print, document or commit a performance number that `build/bin/measured_bench` or `build/bin/npu_lab` (or a run with the same output verification) did not produce. Follow `docs/benchmark_checklist.md`.
 - Every new or changed kernel gets a case in `tests/test_kernels.cpp` comparing it with the reference on tail shapes.
+- Integer kernels rely on int32 wrapping modulo 2^32 for exactness: do the adds through `uint32_t`, never signed overflow. See `docs/math_review.md`.
+- Strassen and block-sparse paths are opt-in. Do not make them default without a measured win on the target CPU.
 - Do not add code paths that skip or fake computation for speed. Zero-skipping must produce the same results as the dense path and be covered by the differential tests.
 
 ## Workflow
