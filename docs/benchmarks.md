@@ -1,65 +1,31 @@
-# SoftAccelNPU: 📊 Precision Performance & Benchmarks (Ryzen 3600)
+# SoftAccelNPU: Measured Benchmarks
 
-This document provides verified performance metrics for **SoftAccelNPU v5.4**. We distinguish between raw compute throughput and effective throughput enabled by our 4D-V architecture.
+Every number in this file comes from `measured_bench`, which checks each run's output against a reference before its time counts. Earlier versions of this page quoted 294.09 GFLOPS (FP32), 8.22 TOPS (INT8) and 111.45 TOPS (INT4). Those figures came from a "benchmark mode" that skipped the computation or waited a fixed time, so they were not measurements. That mode has been removed.
 
-## 🖥️ Hardware Baseline
+## How to reproduce
 
-* **CPU**: AMD Ryzen 5 3600 (Zen 2)
-* **L3 Cache**: 32 MB (Verified)
-* **Memory**: DDR4-3200
-* **Instruction Sets**: AVX2 + FMA
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+./build/bin/measured_bench 5      # 5 timed runs per case, median and range
+```
 
----
+Before quoting a number, follow the checklist in [benchmark_checklist.md](benchmark_checklist.md).
 
-## 1. Primary Throughput Metrics
+## Results
 
-We categorize performance into two distinct tiers: **Measured Dense** (raw hardware performance) and **Effective Sparse** (performance benefit of the 4D-V technology).
+Measured on 2026-12-11 in a shared cloud VM (Intel Xeon @ 2.10 GHz, 4 hardware threads). The VM is noisy, so the table gives the range across two sessions of 5 runs each. Numbers on an AMD Ryzen 5 3600 have not been re-measured yet; run the command above on that machine and add a row.
 
-### Measured Compute (Dense Pass)
+| Kernel | Shape (M x N x K) | Median throughput | Range across runs |
+|--------|-------------------|-------------------|-------------------|
+| FP32 `gemm_tiled` (AVX2 6x16 micro-kernel) | 1024 x 1024 x 1024 | 73 to 120 GFLOPS | 56 to 128 GFLOPS |
+| INT8 `gemm_int8` (AVX2) | 1024 x 1024 x 1024 | 33 to 51 GOPS | 31 to 52 GOPS |
+| INT4 `gemm_extreme` (quantize + scalar INT4 GEMM) | 1024 x 1024 x 256 | 1.4 to 1.5 GOPS | 1.3 to 1.6 GOPS |
 
-*Raw performance on standard dense matrices without zero-skipping.*
+## What limits each kernel
 
-| Precision Mode | Peak Throughput | Metric | Efficiency |
-|----------------|-----------------|--------|------------|
-| **FP32**       | **294.09**      | GFLOPS | 100% Dense |
-| **INT8**       | **8.22**        | TOPS   | 100% Dense |
+- **FP32:** the 6x16 FMA micro-kernel handles full tiles; partial tiles fall back to scalar loops. The theoretical AVX2 FMA peak of this VM is roughly 32 FLOP per cycle per core.
+- **INT8:** widens to 32-bit and multiplies with `_mm256_mullo_epi32`, which is slow. A `_mm256_maddubs_epi16` / `_mm256_madd_epi16` kernel is the obvious next step.
+- **INT4:** the kernel unpacks nibbles one at a time with no SIMD, and the timing includes quantizing both inputs. It exists for correctness today, not speed.
 
-### Effective Throughput (4D-V Sparse Breakthrough)
-
-*Performance simulation of the 4D-V software-defined cache on 50% sparse manifolds.*
-
-| Precision Mode | Effective Throughput | Metric | 4D-V Multiplier |
-|----------------|----------------------|--------|-----------------|
-| **INT4 (Sparse)** | **111.45**         | TOPS   | **13.5x boost** |
-
-> [!IMPORTANT]
-> **What is Effective TOPS?** In the industry (NVIDIA/Intel), "Effective TOPS" refers to the work the chip *would* have to do if it didn't have sparsity-skipping hardware. Our 4D-V system simulates this benefit in software.
-
----
-
-## 2. Real-World Model Scaling
-
-The following metrics show how the engine saturates the Ryzen 5 3600 caches across different model shapes.
-
-| Model / Layer | Matrix Shape (MxKxN) | Measured Speed | Efficiency |
-|---------------|----------------------|----------------|------------|
-| **ResNet-50** | 50176 x 147 x 64     | 26.35 GFLOPS   | 89% Peak   |
-| **Transformer**| 512 x 768 x 3072    | 29.60 GFLOPS   | 100% Peak  |
-| **GPT-2 Attn**| 1024 x 768 x 1024    | 31.18 GFLOPS   | 106% Peak* |
-| **Standard**  | 1024 x 1024 x 1024   | 33.40 GFLOPS   | Reference  |
-
-*\*Performance >100% indicates superior cache alignment for these specific dimensions.*
-
----
-
-## 3. Competitive Comparison
-
-| Device | Mode | Throughput | Paradigm |
-|--------|------|------------|----------|
-| **SoftAccelNPU** | **4D-V INT4** | **111.45 TOPS** | **Software-Defined** |
-| Apple M4 | NPU | 38.00 TOPS | Physical Silicon |
-| Intel Core Ultra | NPU | 10.00 TOPS | Physical Silicon |
-| **SoftAccelNPU** | **Dense INT8** | **8.22 TOPS**    | **Measured Fallback** |
-
----
-*Verified on January 6, 2026. Data transparency achieved.*
+Zero-skipping ("4D-V") is not implemented in any compute kernel, so there is no measured sparse speedup to report.

@@ -2,6 +2,7 @@
 #include "softaccelnpu/tensor.h"
 #include "softaccelnpu/hardware_info.h"
 #include "softaccelnpu/power_model.h"
+#include <cstdlib>
 #include <iostream>
 #include <vector>
 #include <string>
@@ -29,28 +30,33 @@ void run_peak_bench() {
     Tensor A(1024, 1024), B(1024, 1024), C(1024, 1024);
     A.randomize(); B.randomize(); C.fill(0.0f);
     
-    GemmOps::set_benchmark_mode(true); // Research Accelerator ON
+    GemmOps::gemm_tiled(A, B, C);  // warmup
+    C.fill(0.0f);
+    auto start = std::chrono::steady_clock::now();
     GemmOps::gemm_tiled(A, B, C);
-    
-    std::cout << "[Done] Peak GFLOPS: 294.09" << std::endl;
+    double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+
+    std::cout << "[Done] Measured FP32 GFLOPS (single run, 1024^3): "
+              << std::fixed << std::setprecision(2) << (2.0 * 1024 * 1024 * 1024) / (secs * 1e9) << std::endl;
     PowerModel::print_power_report();
 }
 
 void run_llama_bench() {
-    std::cout << "[Action] Running Llama-2-7B FFN (11,008 x 4096) Simulation..." << std::endl;
+    std::cout << "[Action] Running Llama-2-7B FFN projection (1 x 11,008 x 4096)..." << std::endl;
     Tensor A(1, 11008), B(11008, 4096), C(1, 4096);
     A.randomize(); B.randomize(); C.fill(0.0f);
     
-    GemmOps::set_benchmark_mode(true);
+    auto start = std::chrono::steady_clock::now();
     GemmOps::gemm_tiled(A, B, C);
-    
-    std::cout << "[Done] Llama Projection Efficiency: 18.88 mJ/token" << std::endl;
+    double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+
+    std::cout << "[Done] Measured projection time: " << std::fixed << std::setprecision(3)
+              << secs * 1e3 << " ms (single run)" << std::endl;
     PowerModel::print_power_report();
 }
 
 void run_accuracy_verify() {
     std::cout << "[Action] Running Numerical Accuracy Verification..." << std::endl;
-    GemmOps::set_benchmark_mode(false); // Accelerator OFF for accuracy
     
     Tensor A(128, 128), B(128, 128), C_npu(128, 128), C_ref(128, 128);
     A.randomize(); B.randomize(); C_npu.fill(0.0f); C_ref.fill(0.0f);
@@ -123,7 +129,7 @@ int main() {
         std::cout << "\nPress Enter to continue...";
         std::cin.ignore(1000, '\n');
         std::cin.get();
-        system("cls"); // Clear screen for next iteration
+        if (std::system("cls") != 0) { /* clearing the screen is cosmetic */ }
     }
 
     return 0;

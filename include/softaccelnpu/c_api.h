@@ -43,7 +43,6 @@ NPU_API void npu_reset_cache();
 NPU_API void npu_print_report();
 NPU_API double npu_get_l1_hit_rate();
 NPU_API double npu_get_compression_ratio();
-NPU_API void npu_set_benchmark_mode(bool enable);
 
 #ifdef __cplusplus
 }

@@ -29,7 +29,6 @@ def run_llm_simulation():
 
     print("\n[Action] Running Inference with 60% Sparsity (Optimized)...")
     
-    npu.set_benchmark_mode(True)
     start_time = time.perf_counter()
     
     # Run 500 iterations to simulate 500 tokens

@@ -14,7 +14,7 @@ class SoftAccelNPU:
                 "softaccelnpu_v5.dll", "libsoftaccelnpu_v5.dll", 
                 "softaccelnpu_v4.dll", "libsoftaccelnpu_v4.dll", 
                 "softaccelnpu.dll", "libsoftaccelnpu.dll", 
-                "libsoftaccelnpu.so", "softaccelnpu.so"
+                "libsoftaccelnpu_v5_3.so", "libsoftaccelnpu.so", "softaccelnpu.so"
             ]
             
             potential_paths = [
@@ -62,10 +62,6 @@ class SoftAccelNPU:
         self.lib.npu_print_report.argtypes = []
         self.lib.npu_get_l1_hit_rate.restype = ctypes.c_double
         self.lib.npu_get_compression_ratio.restype = ctypes.c_double
-        self.lib.npu_set_benchmark_mode.argtypes = [ctypes.c_bool]
-
-    def set_benchmark_mode(self, enable):
-        self.lib.npu_set_benchmark_mode(enable)
 
     def create_tensor(self, rows, cols, randomize=True):
         handle = self.lib.npu_create_tensor(rows, cols)
@@ -94,15 +90,13 @@ if __name__ == "__main__":
         B = npu.create_tensor(K, N)
         C = npu.create_tensor(M, N)
         
-        npu.set_benchmark_mode(True) # Ensure Research Accelerator is ON for performance
         npu.lib.npu_reset_cache()
         npu.execute_gemm(A, B, C, sparsity=0.5)
         
-        print("\nNPU Execution (Benchmark Mode) Complete.")
+        print("\nNPU Execution Complete.")
         npu.print_report()
 
-        print("\nTesting Accuracy (Benchmark Mode OFF)...")
-        npu.set_benchmark_mode(False)
+        print("\nTesting Accuracy...")
         # Small GEMM for accuracy
         A_small = npu.create_tensor(4, 4)
         B_small = npu.create_tensor(4, 4)

@@ -7,17 +7,29 @@ on:
     branches: [ "main" ]
 
 jobs:
-  build:
-
+  build-and-test:
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: release (-Werror)
+            config: -DCMAKE_BUILD_TYPE=Release -DSOFTACCEL_WERROR=ON
+          - name: sanitizers (ASan + UBSan)
+            config: -DCMAKE_BUILD_TYPE=Debug -DSOFTACCEL_SANITIZE=ON
 
     steps:
     - uses: actions/checkout@v4
-    - name: configure
-      run: ./configure
-    - name: make
-      run: make
-    - name: make check
-      run: make check
-    - name: make distcheck
-      run: make distcheck
+
+    - name: Configure
+      run: cmake -S . -B build ${{ matrix.config }}
+
+    - name: Build
+      run: cmake --build build -j"$(nproc)"
+
+    - name: Kernel tests (optimized kernels vs reference)
+      run: ctest --test-dir build --output-on-failure
+
+    - name: Python scripts compile
+      run: python3 -m py_compile scripts/*.py examples/*.py tools/*.py

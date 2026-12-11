@@ -4,15 +4,16 @@
 
 namespace softaccelnpu {
 
+// Returns a process-wide kernel owned by this function. Callers must not delete it.
 MicroKernel* create_best_kernel() {
 #ifdef __AVX2__
-    auto avx2 = new Avx2Kernel();
-    if (avx2->is_supported()) {
-        return avx2;
+    static Avx2Kernel avx2;
+    if (avx2.is_supported()) {
+        return &avx2;
     }
-    delete avx2;
 #endif
-    return new ScalarKernel();
+    static ScalarKernel scalar;
+    return &scalar;
 }
 
 } // namespace softaccelnpu

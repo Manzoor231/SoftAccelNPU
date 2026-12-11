@@ -32,7 +32,6 @@ void silu_ref(Tensor& T) {
 }
 
 int main() {
-    GemmOps::set_benchmark_mode(false); // CRITICAL: Disable Research Accelerator for accuracy tests
     
     std::cout << "================================================================" << std::endl;
     std::cout << "   SoftAccelNPU: Real-World Llama-2 Layer Accuracy Test        " << std::endl;

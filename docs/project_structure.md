@@ -34,7 +34,7 @@ graph LR
 
 *Working binaries that demonstrate how to link against the library.*
 
-- **[demo_gemm.cpp](../examples/demo_gemm.cpp)**: Primary benchmark tool showing peak TOPS/GFLOPS.
+- **[demo_gemm.cpp](../examples/demo_gemm.cpp)**: Walkthrough demo; for quotable numbers use measured_bench.cpp.
 - **[verify_accuracy.cpp](../examples/verify_accuracy.cpp)**: Precision & parity testing suite.
 - **[llama_bench.cpp](../examples/llama_bench.cpp)**: LLM throughput simulation.
 

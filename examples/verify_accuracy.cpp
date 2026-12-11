@@ -48,7 +48,6 @@ void run_layer_test(const LayerTest& layer) {
 }
 
 int main() {
-    GemmOps::set_benchmark_mode(false); // Disable Research Accelerator for accuracy tests
     std::cout << "================================================================" << std::endl;
     std::cout << "   SoftAccelNPU: Real-World Neural Network Layer Verification  " << std::endl;
     std::cout << "================================================================\n" << std::endl;
