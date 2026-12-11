@@ -38,6 +38,7 @@ Measured with `build/bin/npu_lab --runs 7` (median of 7 runs, every output check
 | INT4 GEMM (exact) | 1024³ | 1.7 GOPS at 256³ | 112 GOPS |
 | INT4 weights, one token (LLM decode) | 1×4096×4096 | 29.6 ms (FP32: 3.2 ms) | 0.68 ms |
 | INT4 + Ramanujan mask, density 1/8, one token | 1×4096×4096 | | 0.18 ms |
+| Young-diagram (partition) mask, density 1/4, 256 rows | 256×2048×2048 | 19.2 ms dense | 3.85 ms |
 
 Opt-in experiments (Strassen-Winograd, Ramanujan-graph block sparsity) and the math behind each change: [docs/math_review.md](docs/math_review.md).
 

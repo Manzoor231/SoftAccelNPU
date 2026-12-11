@@ -25,7 +25,7 @@ from urllib.parse import parse_qs, urlparse
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 RESULTS = ROOT / "docs" / "results"
-GROUPS = {"all", "fp32", "int8", "int4", "strassen", "sparse", "tune", "decode", "combo"}
+GROUPS = {"all", "fp32", "int8", "int4", "strassen", "sparse", "tune", "decode", "combo", "young"}
 RUN_LOCK = threading.Lock()  # one benchmark at a time, or runs disturb each other's timings
 
 

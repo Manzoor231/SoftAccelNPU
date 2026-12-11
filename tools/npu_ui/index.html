@@ -74,6 +74,7 @@
           <option value="tune">tune: highly composite vs powers of two</option>
           <option value="decode">decode: LLM token step (4x size)</option>
           <option value="combo">combo: INT4 + Ramanujan mask (4x size)</option>
+          <option value="young">young: Young-diagram (partition) weights (2x size)</option>
         </select></label>
       <label>Size n<select id="size"><option>256</option><option>512</option><option selected>1024</option><option>2048</option></select></label>
       <label>Runs<input id="runs" type="number" min="1" max="50" value="5" style="width:70px"></label>
@@ -119,6 +120,9 @@
         <tr><td>Offset nibbles (w = u - 8)</td><td>Store INT4 weights as unsigned nibbles so vpmaddubsw cannot saturate, then subtract 8 times the activation sum once per row.</td><td>Default INT4 decode kernel. Exact. Worst case tested.</td></tr>
         <tr><td>Highly composite block sizes</td><td>Cache blocks with many divisors (120, 360, 720) instead of powers of two.</td><td>Searched with verified runs: no consistent winner over powers of two. A larger K block helps either way.</td></tr>
         <tr><td>Regular mask + number partitioning</td><td>A Ramanujan mask gives every column equal work; greedy partitioning balances irregular masks.</td><td>Both kept. Same speed on 4 threads; the model predicts a gap on 12 threads.</td></tr>
+        <tr><td>Young-diagram weights</td><td>Sort units by norm, keep a staircase of blocks chosen by a DP over integer partitions; run it through the conjugate partition.</td><td>Kernel + tests. Same accuracy as the best block mask on digits; faster than a scattered mask for 256 rows.</td></tr>
+        <tr><td>Sum-of-parts codebook</td><td>Weights as sums of at most two powers of two (multiply-free).</td><td>Python study: equal to INT4 accuracy. Prior art (APoT).</td></tr>
+        <tr><td>Bit budget partition</td><td>Exact DP splits a bit budget across rows.</td><td>Ties uniform at equal bits; allows 1.5 bits per weight.</td></tr>
         <tr><td>CRT / Ozaki scheme II</td><td>High-precision products from several small-integer GEMMs and the Chinese Remainder Theorem.</td><td>Research note only.</td></tr>
         <tr><td>Table lookup (T-MAC)</td><td>Replace low-bit multiplies with vpshufb lookups.</td><td>Next step for INT4/INT2 weights.</td></tr>
       </tbody>
@@ -132,7 +136,7 @@ const tip = $("tip");
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
 function kind(r) {
-  if (r.group === "strassen" || r.group === "sparse" || r.group === "combo") return r.name.includes("classical") || r.name.includes("dense") ? "before" : "experiment";
+  if (r.group === "strassen" || r.group === "sparse" || r.group === "combo" || r.group === "young") return r.name.includes("classical") || r.name.includes("dense") ? "before" : "experiment";
   if (r.group === "tune") return r.name.startsWith("default") ? "before" : "experiment";
   if (r.group === "decode") return r.name.startsWith("before") || r.name.startsWith("fp32") ? "before" : "after";
   return r.name.startsWith("before") ? "before" : "after";

@@ -1,0 +1,36 @@
+sklearn digits, MLP 64-256-256-10, prune 256x256 layer; dense test accuracy 0.9833 (mean of 5 seeds)
+mask               density  energy kept  acc pruned  acc fine-tuned
+unstructured         0.250        0.730      0.9756    0.9822 (0.981-0.983)
+block-magnitude      0.250        0.349      0.8393    0.9830 (0.980-0.987)
+ramanujan-random     0.250        0.251      0.9278    0.9800 (0.976-0.983)
+rectangle            0.250        0.331      0.8130    0.9811 (0.976-0.983)
+young-dp             0.250        0.347      0.8067    0.9830 (0.980-0.985)
+young+expander       0.238        0.326      0.8100    0.9833 (0.980-0.985)
+sklearn digits, MLP 64-256-256-10, prune 256x256 layer; dense test accuracy 0.9833 (mean of 5 seeds)
+mask               density  energy kept  acc pruned  acc fine-tuned
+unstructured         0.125        0.512      0.9630    0.9830 (0.980-0.987)
+block-magnitude      0.125        0.202      0.6822    0.9719 (0.963-0.981)
+ramanujan-random     0.125        0.124      0.7667    0.9763 (0.970-0.980)
+rectangle            0.125        0.191      0.6830    0.9719 (0.963-0.980)
+young-dp             0.125        0.201      0.6874    0.9715 (0.963-0.978)
+young+expander       0.121        0.173      0.7456    0.9752 (0.970-0.980)
+sklearn digits, MLP 64-256-256-10, prune 256x256 layer; dense test accuracy 0.9833 (mean of 5 seeds)
+mask               density  energy kept  acc pruned  acc fine-tuned
+unstructured         0.062        0.335      0.9348    0.9807 (0.978-0.983)
+block-magnitude      0.062        0.116      0.5274    0.9463 (0.935-0.959)
+ramanujan-random     0.062        0.063      0.6578    0.9659 (0.961-0.969)
+rectangle            0.062        0.111      0.5756    0.9507 (0.948-0.954)
+young-dp             0.062        0.116      0.5467    0.9493 (0.937-0.959)
+young+expander       0.062        0.063      0.6578    0.9659 (0.961-0.969)
+
+digits MLP, all layers quantized, no fine-tune; dense accuracy 0.9833 (5 seeds)
+method     avg bits  accuracy          range
+uniform        4.00    0.9815   0.980-0.983
+parts          4.00    0.9826   0.980-0.987
+uniform        3.00    0.9789   0.974-0.983
+dp-bits        3.00    0.9796   0.976-0.983
+uniform        2.00    0.9570   0.933-0.980
+dp-bits        2.00    0.9589   0.950-0.967
+uniform        1.00    0.8707   0.820-0.909
+dp-bits        1.50    0.9426   0.930-0.959
+dp-bits        1.00    0.8722   0.781-0.907

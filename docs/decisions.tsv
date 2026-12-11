@@ -23,3 +23,11 @@ ts	phase	decision	why	evidence	result
 2026-12-11T23:48:00Z	tests	mutation: allow 9 int16 partial sums	confirm the saturation test is tight	FAIL: gemm_s8s4 extreme values	caught, reverted
 2026-12-11T23:52:00Z	combo	block-sparse INT4 with Ramanujan mask; greedy partition schedule for irregular masks	combine 4-bit storage, regular graph, number partitioning	npu_lab --group combo	0.18 ms at density 1/8; regular vs random equal on 4 threads
 2026-12-11T23:55:00Z	model	simulated thread balance for 4 and 12 threads	cannot measure 12 threads on a 4 vCPU VM	python sim: regular 1.125, random even 1.28-1.60, greedy 1.05-1.09 at T=12	labelled as model in the write-up
+2026-12-11T23:47:00Z	start	round 3: partition theory for weights and ML	user asked for new partition-based methods, no hallucination	thread message 23:46Z	open
+2026-12-11T23:50:00Z	research	searched prior art: APoT, mixed precision, nested dropout, Matryoshka, tile sparsity	say honestly what is new	docs/math_review.md section 5	Young-diagram masks with partition DP not found
+2026-12-11T23:52:00Z	accuracy	installed numpy-only MLP experiment with scikit-learn digits in the cloud container	need real accuracy, not only reconstruction error; nothing installed on the user's PC	tools/partition_lab/young_masks.py	runs in about 10 s
+2026-12-11T23:55:00Z	dp	brute-force check of young_dp found an index bug when a part exceeds the budget	prove the DP before trusting results	tools/partition_lab/test_young_dp.py	fixed, 73 cases match
+2026-12-11T23:58:00Z	accuracy	Ramanujan random mask beat magnitude masks at density 1/16 (96.6% vs 94.6%)	unexpected; connectivity over energy	docs/results/partition_lab-2026-12-11.txt	recorded as finding
+2026-12-12T00:01:00Z	quant	first bit-allocation result (94% vs 63%) used a max-scaled uniform baseline	strawman baseline; re-ran with MSE-optimal scale	tools/partition_lab/quant_parts.py	DP ties uniform at equal bits
+2026-12-12T00:05:00Z	kernel	sgemm_staircase on contiguous prefixes, balanced split over conjugate parts	no gather, no index lists	src/ops/expander.cpp, test_staircase	195 checks pass
+2026-12-12T00:08:00Z	measure	trimmed the benchmark staircase to exactly the scattered mask's block count	first comparison gave Young 6% more blocks	examples/npu_lab.cpp run_young	equal work, Young balanced 3.05-3.85 ms vs 3.21-5.07 ms

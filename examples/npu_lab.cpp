@@ -2,7 +2,7 @@
 // reports timings. The browser UI (tools/npu_ui) calls this with --json.
 //
 // Usage: npu_lab [--json] [--runs N] [--size N] [--group NAME]
-//   groups: fp32, int8, int4, strassen, sparse, tune, decode, combo
+//   groups: fp32, int8, int4, strassen, sparse, tune, decode, combo, young
 //
 // Rules (docs/benchmark_checklist.md): a run counts only if its output
 // matches a reference; each case runs N times after a warmup; we report the
@@ -426,6 +426,64 @@ void run_combo(size_t n, int runs) {
     }
 }
 
+
+// Young-diagram (staircase) weights vs a scattered block mask of the same
+// density, for prefill (256 rows) and decode (1 row).
+void run_young(size_t n, int runs) {
+    const size_t K = n, N = n, b = 64, nb = n / b;
+    std::vector<float> W(K * N);
+    fill(W);
+    // A staircase of density 1/4: block column j keeps a prefix that shrinks
+    // linearly from 1/2 of K to nearly 0, rounded to whole blocks (a partition).
+    std::vector<uint32_t> kprefix(nb);
+    size_t kept_blocks = 0;
+    for (size_t j = 0; j < nb; ++j) {
+        const size_t blocks = std::max<size_t>(1, static_cast<size_t>((nb / 2.0) * (1.0 - double(j) / nb) + 0.5));
+        kprefix[j] = static_cast<uint32_t>(blocks * b);
+        kept_blocks += blocks;
+    }
+    // The same number of blocks, scattered: a regular (Ramanujan) mask.
+    const size_t d = std::max<size_t>(1, kept_blocks / nb);
+    // Trim the staircase to exactly d * nb blocks, keeping it non-increasing.
+    while (kept_blocks > d * nb) {
+        for (size_t j = 0; j < nb && kept_blocks > d * nb; ++j)
+            if (kprefix[j] > b && (j + 1 == nb || kprefix[j] - b >= kprefix[j + 1])) {
+                kprefix[j] -= static_cast<uint32_t>(b);
+                --kept_blocks;
+            }
+    }
+    const auto mask = fast::random_regular_bipartite_mask(nb, d, 5);
+    const auto S = fast::make_block_sparse(W.data(), K, N, b, mask);
+    std::vector<float> Wy(W), Wr(W);
+    for (size_t k = 0; k < K; ++k)
+        for (size_t c = 0; c < N; ++c) {
+            if (k >= kprefix[c / b]) Wy[k * N + c] = 0.0f;
+            if (!mask[(k / b) * nb + c / b]) Wr[k * N + c] = 0.0f;
+        }
+    for (size_t M : {size_t{256}, size_t{1}}) {
+        std::vector<float> X(M * K), Y(M * N);
+        fill(X);
+        const double ops = 2.0 * M * N * K;
+        const double tol = 1e-5 * K;
+        char note[160];
+        bench("young", "dense", sh(M, N, K), ops, "GFLOPS*", runs,
+              [&] { fast::sgemm(M, N, K, X.data(), K, W.data(), N, Y.data(), N, false); },
+              [&] { return check_fp32(X.data(), W.data(), Y.data(), M, N, K, tol, 32); });
+        std::snprintf(note, sizeof note, "%zu of %zu blocks, scattered, gathered per column", d * nb, nb * nb);
+        bench("young", "Ramanujan block mask", sh(M, N, K), ops, "GFLOPS*", runs,
+              [&] { fast::sgemm_block_sparse(M, X.data(), K, S, Y.data(), N); },
+              [&] { return check_fp32(X.data(), Wr.data(), Y.data(), M, N, K, tol, 32); }, note);
+        std::snprintf(note, sizeof note, "%zu of %zu blocks as a Young diagram; contiguous prefixes, no gather", kept_blocks,
+                      nb * nb);
+        for (auto sched : {fast::Schedule::Contiguous, fast::Schedule::Balanced}) {
+            bench("young", std::string("Young diagram (staircase), ") + (sched == fast::Schedule::Balanced ? "balanced split" : "even split"),
+                  sh(M, N, K), ops, "GFLOPS*", runs,
+                  [&] { fast::sgemm_staircase(M, X.data(), K, W.data(), N, N, kprefix, b, Y.data(), N, sched); },
+                  [&] { return check_fp32(X.data(), Wy.data(), Y.data(), M, N, K, tol, 32); }, note);
+        }
+    }
+}
+
 std::string cpu_name() {
     std::ifstream f("/proc/cpuinfo");
     std::string line;
@@ -489,6 +547,7 @@ int main(int argc, char** argv) {
     if (want("tune")) run_tune(size, runs);
     if (want("decode")) run_decode(size * 4, runs);
     if (want("combo")) run_combo(size * 4, runs);
+    if (want("young")) run_young(size * 2, runs);
 
     bool all_ok = true;
     for (auto& r : g_results) all_ok &= r.verified;

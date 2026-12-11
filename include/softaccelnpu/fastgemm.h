@@ -121,6 +121,21 @@ BlockSparseInt4 make_block_sparse_int4(const int8_t* W, size_t K, size_t N, size
 void gemm_s8s4_block_sparse(size_t M, const int8_t* A, size_t lda, const BlockSparseInt4& W,
                             int32_t* C, size_t ldc, Schedule schedule = Schedule::Contiguous);
 
+// Young-diagram (staircase) weights. After sorting a layer's input and
+// output units by norm (free: the neighbouring layers absorb the
+// permutation), keep a Young diagram of blocks: block column j keeps the
+// first kprefix[j] rows of W, with kprefix non-increasing. kprefix is the
+// conjugate of the partition that lists how many blocks each block row keeps.
+// Then Y[:, block j] = X[:, 0:kprefix[j]] * W[0:kprefix[j], block j]: a dense
+// GEMM on contiguous prefixes, no gather and no index lists.
+void sgemm_staircase(size_t M, const float* X, size_t ldx, const float* W, size_t ldw, size_t N,
+                     const std::vector<uint32_t>& kprefix, size_t block, float* Y, size_t ldy,
+                     Schedule schedule = Schedule::Balanced);
+
+// Conjugate partition: given parts lam[0] >= lam[1] >= ..., returns mu with
+// mu[j] = number of i with lam[i] > j, for j < width.
+std::vector<uint32_t> conjugate_partition(const std::vector<uint32_t>& lam, size_t width);
+
 // Each entry kept independently with probability p: same expected density
 // as a d-regular mask with p = d / n, but columns hold different counts.
 std::vector<uint8_t> random_bernoulli_mask(size_t n, double p, uint32_t seed);

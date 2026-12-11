@@ -140,11 +140,79 @@ Measured, 1x4096x4096 (one token, a 4096-wide layer): FP32 3.2 ms, INT8 through 
 
 `gemm_s8s4_block_sparse` stores only the blocks a Ramanujan mask keeps, in the same 4-bit format. One token through a 4096-wide layer: dense INT4 0.79 ms, Ramanujan mask at density 1/4 0.25 ms, at density 1/8 0.18 ms. That is 17x less time than FP32 dense (3.2 ms), from 32x fewer weight bytes at density 1/4. The gain falls short of the density ratio because a 0.2 ms call is dominated by thread dispatch and gathering the activations. The model-accuracy question for masks is still open.
 
-## 5. Open items
+## 5. Round 3: partition theory for weights and ML
+
+Raw outputs: [results/partition_lab-2026-12-11.txt](results/partition_lab-2026-12-11.txt) (accuracy, from `tools/partition_lab/`) and [results/cloud-xeon-4vcpu-2026-12-11-round3-young.json](results/cloud-xeon-4vcpu-2026-12-11-round3-young.json) (speed). Accuracy comes from a 64-256-256-10 MLP trained here with numpy on the scikit-learn digits set: 1,797 images of 8x8 pixels, 30% held out for testing (540 images, so one image is 0.19%). It is a small task. Mean of 5 seeds, with the range.
+
+### What is new and what is not
+
+We searched for prior work on each idea. Additive powers-of-two quantization ([Li et al., ICLR 2020](https://arxiv.org/abs/1909.13144)) already writes weights as sums of powers of two. Mixed-precision quantization already splits a bit budget across layers. Nested prefixes of units are known from [nested dropout](https://arxiv.org/abs/1402.0915) and Matryoshka models, and tile-wise sparsity exists. We did not find the following in our search, but we cannot rule out that it exists:
+
+- Young-diagram weight masks: sort a layer's units by norm (free, because the neighbouring layers absorb the permutation), then keep a staircase of blocks chosen by an exact dynamic program over integer partitions of the block budget.
+- Running that mask as dense GEMMs on contiguous prefixes, where the prefix lengths are the conjugate partition and the thread split balances the conjugate's parts.
+
+### Young-diagram masks
+
+A partition λ₁ ≥ λ₂ ≥ … of a block budget is a Young diagram: block row i keeps its first λᵢ blocks. The rectangle used by Matryoshka-style models is one special partition. Choosing the best diagram means choosing the partition that keeps the most squared weight. `young_dp` solves that exactly in O(rows x columns x budget). `test_young_dp.py` checks it against brute force over every partition on 73 cases. The first version failed that check when a part was wider than the remaining budget, and that was fixed.
+
+Kernel: the conjugate partition μ gives, for each block column, how many rows it keeps. So each output block is one dense GEMM on a prefix of the input and of the weight rows: `sgemm_staircase`. It needs no index lists and no gather.
+
+Results at the same density:
+
+| Density | Mask | Weight energy kept | Accuracy after pruning | After 10 fine-tune epochs |
+|--------:|------|-------------------:|-----------------------:|--------------------------:|
+| 1/4 | best blocks by magnitude (unrestricted) | 0.349 | 83.9% | 98.3% |
+| 1/4 | Young diagram (DP) | 0.347 | 80.7% | 98.3% |
+| 1/4 | rectangle (Matryoshka shape) | 0.331 | 81.3% | 98.1% |
+| 1/4 | Ramanujan random | 0.251 | 92.8% | 98.0% |
+| 1/16 | best blocks by magnitude | 0.116 | 52.7% | 94.6% |
+| 1/16 | Young diagram (DP) | 0.116 | 54.7% | 94.9% |
+| 1/16 | rectangle | 0.111 | 57.6% | 95.1% |
+| 1/16 | Ramanujan random | 0.063 | 65.8% | 96.6% |
+
+Dense accuracy is 98.3%. Unstructured magnitude pruning, which has no fast CPU kernel, stays at 98.1% even at 1/16.
+
+- The staircase restriction costs almost nothing: the Young diagram keeps 99% to 100% of the energy of the best unrestricted block choice, and matches its accuracy.
+- Surprise: the Ramanujan mask, which ignores the weights and keeps the least energy, gives the best accuracy at low density, both before fine-tuning (65.8% against 52.7%) and after (96.6% against 94.6%, with ranges that do not overlap). Magnitude-based masks cut weak units off entirely, while an expander keeps every unit connected, and connectivity matters more than kept energy here. A hybrid that gives each row one expander block and fills the rest with a Young diagram landed in between (97.5% at 1/8, against 97.6% for the pure expander).
+
+Speed, 2048x2048 weights at density 1/4 (256 of 1024 blocks), 4 threads:
+
+| Rows | Dense | Ramanujan block mask | Young, even split | Young, balanced split |
+|-----:|------:|---------------------:|------------------:|----------------------:|
+| 256 (prefill) | 19.2 ms | 5.07 ms | 5.22 ms | 3.85 ms |
+| 1 (decode) | 0.81 ms | 0.25 ms | 0.30 ms | 0.25 ms |
+
+Across 5 runs at 256 rows, the balanced Young kernel took 3.05 to 3.85 ms, against 3.21 to 5.07 ms for the scattered mask. It skips the gather of the input columns. The balanced split, which applies partitioning to the conjugate's unequal parts, beat the even split in every run (by about 20%). At one row the two masks tie.
+
+### Sum-of-parts codebook (multiply-free)
+
+Each weight is stored as a scale times one of 15 levels, sums of at most two of {1, 1/2, 1/4, 1/8, 1/16} with a sign. A multiply becomes two shifts and an add. Accuracy with 4 bits and no fine-tuning: 98.3% (range 98.0 to 98.7) against 98.2% for uniform INT4. The two are equal within the noise, so the codebook keeps accuracy while removing multiplies. This is APoT's idea, confirmed on this task. It is not new. No AVX2 kernel yet: on a CPU, shifts are not cheaper than the multiply-add the INT4 kernel already uses, so the benefit is for multiplier-free hardware.
+
+### Bit budget as a partition (and a mistake we caught)
+
+Split a total number of bits across the rows of each layer (0 to 8 bits per row) by exact DP over the budget, weighting each row's error by the power of its inputs. The first run showed 94.1% against 62.8% for uniform 2-bit, but the uniform baseline scaled by the maximum weight, which is a poor choice at 2 bits. With the uniform scale also chosen to minimize error, the results are:
+
+| Average bits | Uniform | DP allocation |
+|-------------:|--------:|--------------:|
+| 3 | 97.9% | 98.0% |
+| 2 | 95.7% | 95.9% |
+| 1.5 | not possible | 94.3% |
+| 1 | 87.1% | 87.2% |
+
+The DP allocation ties uniform at equal bits. Its real use is fractional budgets: 1.5 bits per weight gives 94.3%, between 1-bit (87.1%) and 2-bit (95.7%).
+
+### Dropped
+
+- Rogers-Ramanujan identities and q-series as activation approximations: no mechanism found that beats a standard polynomial or rational approximation, and activations are not the bottleneck.
+- Counting partitions (p(n), the Hardy-Ramanujan formula) as a design tool: it measures how many masks or allocations exist, which justifies the DP over brute force, but it does not improve a result.
+
+## 6. Open items
 
 - Re-run `npu_lab` and `measured_bench` on the Ryzen 5 3600 and replace the provisional numbers.
 - Strassen with additions fused into packing.
 - A T-MAC style lookup kernel for INT4 and ternary weights.
 - A fused INT8 decode kernel (INT8 weights at one token still go through the GEMM packing path: 8.3 ms).
 - `npu_lab --group tune` and `--group combo` on the Ryzen: K block 512, and the 12-thread balance model.
+- Young-diagram masks with INT4 storage for decode, and a test on a real language model layer (a larger task than digits).
+- Train with a Ramanujan mask from the start rather than pruning a dense model.
 - Train or fine-tune a small model with a Ramanujan block mask to measure accuracy.

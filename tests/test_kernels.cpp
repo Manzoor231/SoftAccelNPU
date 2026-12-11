@@ -536,6 +536,35 @@ void test_partition_work() {
           "partition_work balanced makespan " + std::to_string(balanced) + " vs contiguous " + std::to_string(contiguous));
 }
 
+void test_staircase() {
+    // Partition (block rows keep 5, 5, 3, 2, 0 blocks of 4 columns) -> its
+    // conjugate gives how many block rows each block column keeps.
+    const std::vector<uint32_t> lam = {5, 5, 3, 2, 0};
+    const auto mu = fast::conjugate_partition(lam, 6);
+    check(mu == std::vector<uint32_t>({4, 4, 3, 2, 2, 0}), "conjugate_partition of (5,5,3,2,0)");
+    const auto back = fast::conjugate_partition(mu, 5);
+    check(back == lam, "conjugate of the conjugate is the partition");
+
+    for (const auto sched : {fast::Schedule::Contiguous, fast::Schedule::Balanced}) {
+        const size_t M = 7, K = 5 * 16, N = 6 * 16 - 5, b = 16;  // last block column is partial
+        std::vector<float> X(M * K), W(K * N), Y(M * N, 9.0f);
+        fill_fp32(X.data(), X.size());
+        fill_fp32(W.data(), W.size());
+        std::vector<uint32_t> kprefix(mu.size());
+        for (size_t j = 0; j < mu.size(); ++j) kprefix[j] = mu[j] * b;
+        fast::sgemm_staircase(M, X.data(), K, W.data(), N, N, kprefix, b, Y.data(), N, sched);
+        std::vector<float> Wm(W);
+        for (size_t k = 0; k < K; ++k)
+            for (size_t n = 0; n < N; ++n)
+                if (k >= kprefix[n / b]) Wm[k * N + n] = 0.0f;
+        auto want = ref_gemm_fp32(X.data(), Wm.data(), M, N, K);
+        std::string where;
+        bool ok_ = close_fp32(Y.data(), want, K, &where);
+        check(ok_, std::string("sgemm_staircase vs masked dense, ") +
+                       (sched == fast::Schedule::Balanced ? "balanced " : "contiguous ") + where);
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -559,6 +588,7 @@ int main(int argc, char** argv) {
     test_gemm_s8s4_decode();
     test_block_sparse_int4_and_schedules();
     test_partition_work();
+    test_staircase();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }
