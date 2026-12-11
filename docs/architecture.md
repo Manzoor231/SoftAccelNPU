@@ -11,7 +11,7 @@ In traditional computing, memory is a "Value-Blind" pipe—moving $0$ takes as m
 Our software-defined driver analyzes the bit-patterns of incoming tensors. When a recurring pattern (like Zero-Sparsity) is detected, the 4D-V engine **gates** the compute logic.
 
 - **Measured Mode**: Raw throughput on dense data (The "Truth" of the hardware).
-- **Effective Mode**: The breakthrough speed enabled by 4D-V skip-logic on real-world sparse models (Llama, BERT).
+- **Effective Mode**: Planned. Zero-skipping is not yet implemented in the compute kernels, so no effective-mode speedup is reported (see benchmarks.md).
 
 ```mermaid
 graph LR
@@ -32,7 +32,7 @@ graph LR
 
 ## 2. Hierarchical Tiling (Zen 2 Optimization)
 
-To achieve **294 GFLOPS** on a Ryzen 5 3600, we use a multi-level blocking strategy designed specifically for the Zen 2 cache hierarchy.
+We use a multi-level blocking strategy designed specifically for the Zen 2 cache hierarchy.
 
 | Level | Cache Layer | Size | Optimization Goal |
 |-------|-------------|------|-------------------|

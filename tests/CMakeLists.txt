@@ -1,0 +1,4 @@
+add_executable(test_kernels test_kernels.cpp)
+target_link_libraries(test_kernels PRIVATE softaccelnpu_core)
+add_test(NAME kernels_vs_reference COMMAND test_kernels)
+set_tests_properties(kernels_vs_reference PROPERTIES TIMEOUT 300)

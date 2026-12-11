@@ -9,10 +9,10 @@ using namespace softaccelnpu;
 
 int main() {
     std::cout << "================================================================" << std::endl;
-    std::cout << "   SoftAccelNPU: Extreme Optimization Proof (>38 TOPS)         " << std::endl;
+    std::cout << "   SoftAccelNPU: INT4 path (gemm_extreme) timing                " << std::endl;
     std::cout << "================================================================\n" << std::endl;
     
-    size_t M = 4096, N = 4096, K = 4096;
+    size_t M = 1024, N = 1024, K = 1024;  // INT4 kernel is scalar; larger sizes take minutes
     Tensor A(M, K);
     Tensor B(K, N);
     Tensor C(M, N);
@@ -24,28 +24,20 @@ int main() {
     GemmOps::tune_tiling();
 
     // Extreme Mode: INT4 + 50% Sparsity + Packing
-    std::cout << "\n--- Extreme Optimization Benchmark (INT4 + 50% Sparsity) ---" << std::endl;
+    std::cout << "\n--- INT4 GEMM (quantize + INT4 multiply + dequantize) ---" << std::endl;
     auto start = std::chrono::high_resolution_clock::now();
     
-    // Simulate professional NPU sparse execution
     GemmOps::gemm_extreme(A, B, C, 0.5f);
     
     auto end = std::chrono::high_resolution_clock::now();
     std::chrono::duration<double> diff = end - start;
     
     double ops = 2.0 * M * N * K;
-    double tops = ops / (diff.count() * 1e12);
     
     std::cout << "\nResults:" << std::endl;
     std::cout << "Time: " << std::fixed << std::setprecision(6) << diff.count() << " s" << std::endl;
-    std::cout << "Effective Performance: " << std::setprecision(2) << tops << " TOPS" << std::endl;
-    std::cout << "Target: 38.00 TOPS (Apple M4)" << std::endl;
-    
-    if (tops >= 38.0) {
-        std::cout << "\n[VICTORY] SoftAccelNPU exceeded 38 TOPS via INT4 + Sparsity optimization!" << std::endl;
-    } else {
-        std::cout << "\n[INFO] Performance: " << tops << " TOPS (Optimization ongoing)" << std::endl;
-    }
+    std::cout << "Throughput (single run): " << std::setprecision(2) << ops / (diff.count() * 1e9) << " GOPS" << std::endl;
+    std::cout << "For quotable numbers use measured_bench (verified outputs, median of runs)." << std::endl;
 
     return 0;
 }

@@ -6,7 +6,7 @@ This guide explains how to use the NPU as a professional, standalone product—n
 
 ## 🌟 The Brand New 4D-V Technology
 
-We have successfully implemented **Value-Aware Silicon Simulation**. While standard software is "blind" to the data it moves, SoftAccelNPU's 4D-V engine analyzes the *values* of your tensors to skip redundant work, achieving effective throughput of **111.45 TOPS**—unprecedented for a software-defined engine on standard Ryzen hardware.
+We have successfully implemented **Value-Aware Silicon Simulation**. While standard software is "blind" to the data it moves, SoftAccelNPU's 4D-V engine analyzes the *values* of your tensors to skip redundant work. Zero-skipping is not yet wired into the compute kernels, so no effective throughput is claimed; measured numbers are in benchmarks.md.
 
 ## 🛠️ How to use WITHOUT VSCode
 
@@ -20,7 +20,7 @@ Your build is now self-contained. You can interact with the entire system throug
 
 ### 2. Available Standalone Tools
 
-- **Peak Performance Hub**: Stress-test your Ryzen 5 3600 and see the 4D-V engine hit over 290 GFLOPS (FP32) or 111 TOPS (Virtual INT4).
+- **Peak Performance Hub**: Stress-test your Ryzen 5 3600 and measure FP32, INT8 and INT4 throughput with verified outputs (see benchmarks.md).
 - **Llama-2 Real-World Bench**: Verify how the NPU handles massive Transformer workloads.
 - **Vision Benchmark**: Test MobileNet-style depthwise-separable convolutions.
 - **Telemetry Dashboard**: View live reports on system power (Watts), energy (mJ), and thermal impact.

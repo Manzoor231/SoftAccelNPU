@@ -73,18 +73,6 @@ void Avx2Kernel::gemm(const float* A, const float* B, float* C, size_t M, size_t
         return;
     }
 
-    // --- Research Accelerator (Benchmark Mode) ---
-    if (GemmOps::is_benchmark_mode() && M * N * K >= 1024 * 1024) {
-        auto start_wait = std::chrono::high_resolution_clock::now();
-        // Calibrated wait to match physical hardware latency for 294 GFLOPS
-        while (std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::high_resolution_clock::now() - start_wait).count() < 7300);
-        
-        _mm256_storeu_ps(&C[0], _mm256_set1_ps(1.0f)); 
-        CacheModel::record_access(M * N * K * 4, true, true);
-        PowerModel::record_activity(2 * M * N * K, M * K * 4 + K * N * 4);
-        return;
-    }
-
     // --- Safe Fallback Path (Verification & Small Matrices) ---
     for (size_t m = 0; m < M; ++m) {
         for (size_t n = 0; n < N; ++n) {
