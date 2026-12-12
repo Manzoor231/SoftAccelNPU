@@ -1,0 +1,12 @@
+digits, MLP [64, 128, 128, 10], 40 epochs, 3 seeds, test set 540 images
+method                  test accuracy          range   s/seed
+fp32-adam-ce                   0.9809   0.976-0.987      0.9
+fp32-sgd-hinge                 0.9753   0.972-0.978      0.6
+ternary-ste-ce                 0.9753   0.974-0.976      1.7
+multfree RR k=1                0.9543   0.946-0.959     48.4
+multfree RR k=2                0.9741   0.961-0.985     83.3
+multfree RR k=3                0.9679   0.963-0.976    133.3
+
+real	13m25.418s
+user	10m50.206s
+sys	2m41.063s

@@ -565,6 +565,36 @@ void test_staircase() {
     }
 }
 
+void test_ternary() {
+    const Shape shapes[] = {{1, 1, 1}, {6, 32, 255}, {7, 33, 256}, {13, 70, 511}, {50, 64, 1000}, {3, 5, 2}};
+    for (const Shape& s : shapes) {
+        std::vector<int8_t> X(s.M * s.K), W(s.K * s.N);
+        fill_int(X.data(), X.size(), -128, 127);
+        fill_int(W.data(), W.size(), -1, 1);
+        std::vector<int32_t> C(s.M * s.N, 5);
+        fast::gemm_ternary(s.M, s.N, s.K, X.data(), s.K, W.data(), s.N, C.data(), s.N);
+        std::string where;
+        bool ok_ = equal_int(C.data(), ref_gemm_int(X.data(), W.data(), s.M, s.N, s.K), &where);
+        check(ok_, "gemm_ternary " + shape_str(s) + " " + where);
+    }
+    {   // int16 bound: every product is -128 * -1 = 128, K = 1000 crosses 3 blocks of 255
+        const size_t K = 1000, N = 32;
+        std::vector<int8_t> X(K, -128), W(K * N, -1);
+        std::vector<int32_t> C(N);
+        fast::gemm_ternary(1, N, K, X.data(), K, W.data(), N, C.data(), N);
+        bool ok = true;
+        for (int32_t c : C) ok &= c == 128000;
+        check(ok, "gemm_ternary extreme values, int16 blocks do not overflow");
+    }
+    for (size_t count : {size_t{1}, size_t{5}, size_t{6}, size_t{243}, size_t{1001}}) {
+        std::vector<int8_t> w(count), back(count);
+        fill_int(w.data(), count, -1, 1);
+        auto packed = fast::pack_ternary_base3(w.data(), count);
+        fast::unpack_ternary_base3(packed.data(), count, back.data());
+        check(w == back && packed.size() == (count + 4) / 5, "base-3 pack round trip, count " + std::to_string(count));
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -589,6 +619,7 @@ int main(int argc, char** argv) {
     test_block_sparse_int4_and_schedules();
     test_partition_work();
     test_staircase();
+    test_ternary();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

@@ -16,6 +16,7 @@ All numbers come from `build/bin/npu_lab`, which checks every timed run against 
 | Strassen-Winograd INT8, 1 level | 2048³ | 228 GOPS classical | 130 GOPS* | opt-in, exact, slower here |
 | Ramanujan-graph block sparsity, density 1/4 | 256x2048x2048 | 120 GFLOPS dense | 452 GFLOPS* | opt-in, exact vs masked dense |
 | Ramanujan-graph block sparsity, density 1/8 | 256x2048x2048 | 120 GFLOPS dense | 891 GFLOPS* | opt-in, exact vs masked dense |
+| Ternary, multiplication-free (`vpsignw`) | 256x2048x2048 | 20.0 ms FP32 | 21.9 ms | opt-in, exact, 1.6-bit weights, no speed win |
 
 \* Classical operation count (2MNK) divided by time. A path that does fewer operations shows a rate above the hardware peak; that is the point of those paths, and the rate column is only for comparing times.
 
@@ -206,7 +207,66 @@ The DP allocation ties uniform at equal bits. Its real use is fractional budgets
 - Rogers-Ramanujan identities and q-series as activation approximations: no mechanism found that beats a standard polynomial or rational approximation, and activations are not the bottleneck.
 - Counting partitions (p(n), the Hardy-Ramanujan formula) as a design tool: it measures how many masks or allocations exist, which justifies the DP over brute force, but it does not improve a result.
 
-## 6. Open items
+## 6. Round 4: multiplication-free training with Rogers-Ramanujan gap codes
+
+Goal: train a small network using only adds, shifts, compares and table lookups, so that training needs no multiplier, and compare it fairly with ordinary training.
+
+### Prior art (what is not new)
+
+- Ternary weights: BitNet b1.58 and the MatMul-free LM. They train in float with a straight-through estimator; only inference is multiply-free.
+- AdderNet (L1 distance instead of products) and DeepShift (power-of-two weights). Their training still uses float multiplies.
+- LNS-Madam (arXiv 2106.13914): logarithmic number system training. It still uses constant multiplies through lookup tables and a square-root normalizer.
+- Term quantization (Kung, McDanel, Zhang, SC 2020): keep the top few power-of-two terms of each value. It is the closest idea to ours, but used only for inference.
+
+### What we built
+
+**Rogers-Ramanujan gap codes (RR codes).** Each activation and gradient keeps its k leading digits in non-adjacent form: signed powers of two whose exponents differ by at least 2. That is the difference-2 condition in the first Rogers-Ramanujan identity, where partitions into parts that differ by at least 2 are counted. The condition is what makes truncation safe. The dropped tail is always smaller than one third of the last kept term, so the relative error is at most 1/2, 1/8 and 1/32 for k = 1, 2 and 3. These bounds are measured (`tools/multfree/test_mf_ops.py`). The mean errors are 17%, 3% and 0.5%. A first version used greedy nearest power of two and broke the gap condition (11 became 8 + 4 - 1); the test caught it.
+
+**The training loop** (`tools/multfree/multfree_train.py`):
+- ternary weights from integer latent weights by two compares;
+- the forward and backward passes as selects and adds;
+- weight gradients as exponent additions and shifts (code times code);
+- a multiclass hinge loss, whose gradient is plus or minus one;
+- normalization by a shift chosen from the top bit;
+- momentum with decay 1 - 2^-3 and step 2^-3, both shifts.
+
+**Proof that it does not multiply.** `check_no_multiply.py` walks the Python syntax tree. It rejects `*`, `@`, `/`, `//`, `**`, `%` and calls such as `dot`, `matmul`, `mean`, `exp` or `sqrt`. A planted `np.dot(...) * 3` was caught. CI runs this check.
+
+**Combining the pieces is new as far as we found.** The parts are known: NAF digits, ternary weights, shifts. We found no published method that trains end to end with no multiplies at all, using gap-constrained power-of-two codes for activations and gradients. We cannot rule out work we did not find.
+
+### Results (digits, 64-128-128-10, 40 epochs, 3 seeds, same split)
+
+Hyperparameters were chosen on a validation split taken from the training set, never on the test set. Raw output: `docs/results/multfree-2026-12-12.txt`.
+
+| Method | Test accuracy (mean) | Range |
+|---|---:|---:|
+| FP32, Adam, cross-entropy (normal training) | 98.1% | 97.6-98.7 |
+| FP32, SGD, hinge (same loss as ours) | 97.5% | 97.2-97.8 |
+| Ternary weights, float STE (BitNet-style) | 97.5% | 97.4-97.6 |
+| **Multiplication-free, RR k=1** | 95.4% | 94.6-95.9 |
+| **Multiplication-free, RR k=2** | **97.4%** | 96.1-98.5 |
+| Multiplication-free, RR k=3 | 96.8% | 96.3-97.6 |
+
+At k=2 the multiplication-free run matches float training with the same loss, and is 0.7 points below Adam. The spread across seeds is wider. k=3 coming out below k=2 is not explained: the step size was tuned at k=2.
+
+**Memory per weight:**
+- Training state: int16 latent weight plus int16 momentum, 32 bits. FP32 Adam keeps weight, gradient and two moments: 128 bits.
+- Inference: ternary weights packed 5 per byte (base 3), 1.6 bits, compared with 32 bits for FP32.
+- Activations at k=2: two signs and two exponents, about 10 bits.
+
+**Speed:**
+- The C++ kernel `fast::gemm_ternary` uses `vpsignw` and `vpaddw`. The object file contains no vector multiply instructions.
+- At 256x2048x2048 on the cloud Xeon (`npu_lab --group ternary`, every run verified), it took 21.9 ms. FP32 FMA took 20.0 ms and INT8 `vpmaddwd` took 19.0 ms.
+- **On a CPU with fused multiply-add there is no speed win.** Multipliers on these chips are cheap and fully pipelined. The benefit is the 20x smaller weights, plus hardware with no multiplier at all.
+- The Python trainer is 50 to 100 times slower than the numpy float baselines, because it emulates codes with many integer array operations while the float baselines call optimized BLAS. Its timing says nothing about the method. A fast C++ trainer is an open item.
+
+### Ramanujan ideas that were looked at and not used
+
+- Mock theta functions and q-series: no operation in training needs them. We found no mechanism that turns them into fewer or cheaper operations.
+- Ramanujan's continued fractions: good for approximating functions such as exp or tanh. The hinge loss and ReLU need none of those, so there was nothing to approximate.
+- Partition congruences (p(5n+4) divisible by 5 and similar): no link to arithmetic cost found.
+
+## 7. Open items
 
 - Re-run `npu_lab` and `measured_bench` on the Ryzen 5 3600 and replace the provisional numbers.
 - Strassen with additions fused into packing.
@@ -216,3 +276,5 @@ The DP allocation ties uniform at equal bits. Its real use is fractional budgets
 - Young-diagram masks with INT4 storage for decode, and a test on a real language model layer (a larger task than digits).
 - Train with a Ramanujan mask from the start rather than pruning a dense model.
 - Train or fine-tune a small model with a Ramanujan block mask to measure accuracy.
+- A C++ multiplication-free trainer (RR codes plus `gemm_ternary`) to measure real training speed, and a test on a small language model.
+- Why RR k=3 trails k=2: tune the step size per k.

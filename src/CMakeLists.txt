@@ -20,6 +20,7 @@ set(CORE_SOURCES
     kernels/fast_sgemm.cpp
     kernels/fast_igemm.cpp
     kernels/int4_decode.cpp
+    kernels/ternary.cpp
 )
 
 # 1. Static library for internal C++ examples

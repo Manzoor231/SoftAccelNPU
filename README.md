@@ -39,6 +39,9 @@ Measured with `build/bin/npu_lab --runs 7` (median of 7 runs, every output check
 | INT4 weights, one token (LLM decode) | 1×4096×4096 | 29.6 ms (FP32: 3.2 ms) | 0.68 ms |
 | INT4 + Ramanujan mask, density 1/8, one token | 1×4096×4096 | | 0.18 ms |
 | Young-diagram (partition) mask, density 1/4, 256 rows | 256×2048×2048 | 19.2 ms dense | 3.85 ms |
+| Ternary weights, no multiplies (vpsignw), 1.6 bits/weight | 256×2048×2048 | 20.0 ms FP32 | 21.9 ms (no speed win; 20x smaller weights) |
+
+Multiplication-free training: `tools/multfree/` trains a small network using only adds, shifts and compares, with Rogers-Ramanujan gap codes for activations and gradients. On the digits set it reaches 97.4% against 97.5% for float training with the same loss and 98.1% for Adam (3 seeds). Results: [docs/results/multfree-2026-12-12.txt](docs/results/multfree-2026-12-12.txt).
 
 Opt-in experiments (Strassen-Winograd, Ramanujan-graph block sparsity) and the math behind each change: [docs/math_review.md](docs/math_review.md).
 

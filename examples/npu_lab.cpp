@@ -2,7 +2,7 @@
 // reports timings. The browser UI (tools/npu_ui) calls this with --json.
 //
 // Usage: npu_lab [--json] [--runs N] [--size N] [--group NAME]
-//   groups: fp32, int8, int4, strassen, sparse, tune, decode, combo, young
+//   groups: fp32, int8, int4, strassen, sparse, tune, decode, combo, young, ternary
 //
 // Rules (docs/benchmark_checklist.md): a run counts only if its output
 // matches a reference; each case runs N times after a warmup; we report the
@@ -484,6 +484,36 @@ void run_young(size_t n, int runs) {
     }
 }
 
+
+// Multiplication-free layer product: ternary weights, int8 activations,
+// vpsignw + vpaddw only, against FP32 and INT8 kernels on the same shape.
+void run_ternary(size_t n, int runs) {
+    const size_t M = 256, K = n, N = n;
+    std::vector<float> Xf(M * K), Wf(K * N), Yf(M * N);
+    std::vector<int8_t> X8(M * K), W8(K * N), Wt(K * N);
+    std::vector<int32_t> Y(M * N);
+    fill(Xf);
+    fill(Wf);
+    fill_int(X8, -128, 127);
+    fill_int(W8, -128, 127);
+    fill_int(Wt, -1, 1);
+    const double ops = 2.0 * M * N * K;
+    char note[160];
+    std::snprintf(note, sizeof note, "weights %.1f MB at 32 bits", K * N * 4 / 1e6);
+    bench("ternary", "fp32 (vfmadd)", sh(M, N, K), ops, "GOPS", runs,
+          [&] { fast::sgemm(M, N, K, Xf.data(), K, Wf.data(), N, Yf.data(), N, false); },
+          [&] { return check_fp32(Xf.data(), Wf.data(), Yf.data(), M, N, K, 1e-5 * K); }, note);
+    std::snprintf(note, sizeof note, "weights %.1f MB at 8 bits", K * N / 1e6);
+    bench("ternary", "int8 (vpmaddwd)", sh(M, N, K), ops, "GOPS", runs,
+          [&] { fast::igemm_s8(M, N, K, X8.data(), K, W8.data(), N, Y.data(), N, false); },
+          [&] { return check_int(X8.data(), W8.data(), Y.data(), M, N, K); }, note);
+    const auto packed = fast::pack_ternary_base3(Wt.data(), Wt.size());
+    std::snprintf(note, sizeof note, "no multiply instruction; weights %.2f MB stored base-3 (1.6 bits)", packed.size() / 1e6);
+    bench("ternary", "ternary, multiplication-free (vpsignw)", sh(M, N, K), ops, "GOPS", runs,
+          [&] { fast::gemm_ternary(M, N, K, X8.data(), K, Wt.data(), N, Y.data(), N); },
+          [&] { return check_int(X8.data(), Wt.data(), Y.data(), M, N, K); }, note);
+}
+
 std::string cpu_name() {
     std::ifstream f("/proc/cpuinfo");
     std::string line;
@@ -548,6 +578,7 @@ int main(int argc, char** argv) {
     if (want("decode")) run_decode(size * 4, runs);
     if (want("combo")) run_combo(size * 4, runs);
     if (want("young")) run_young(size * 2, runs);
+    if (want("ternary")) run_ternary(size * 2, runs);
 
     bool all_ok = true;
     for (auto& r : g_results) all_ok &= r.verified;

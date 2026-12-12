@@ -44,9 +44,14 @@ jobs:
         kill "$SERVER_PID"
 
     - name: Python scripts compile
-      run: python3 -m py_compile scripts/*.py examples/*.py tools/*.py tools/npu_ui/*.py tools/partition_lab/*.py
+      run: python3 -m py_compile scripts/*.py examples/*.py tools/*.py tools/npu_ui/*.py tools/partition_lab/*.py tools/multfree/*.py
 
     - name: Young-diagram DP matches brute force
       run: |
         python3 -m pip install --quiet numpy scikit-learn
         python3 tools/partition_lab/test_young_dp.py
+
+    - name: Multiplication-free trainer has no multiplies and its codes are exact
+      run: |
+        python3 tools/multfree/check_no_multiply.py
+        python3 tools/multfree/test_mf_ops.py

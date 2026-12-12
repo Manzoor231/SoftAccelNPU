@@ -136,6 +136,15 @@ void sgemm_staircase(size_t M, const float* X, size_t ldx, const float* W, size_
 // mu[j] = number of i with lam[i] > j, for j < width.
 std::vector<uint32_t> conjugate_partition(const std::vector<uint32_t>& lam, size_t width);
 
+// Ternary weights in {-1, 0, 1} times int8 activations, exact int32 output,
+// with no multiply instruction (vpsignw + vpaddw). C = X * W. See ternary.cpp.
+void gemm_ternary(size_t M, size_t N, size_t K, const int8_t* X, size_t ldx, const int8_t* W, size_t ldw,
+                  int32_t* C, size_t ldc);
+
+// Base-3 storage: 5 ternary weights per byte (1.6 bits per weight).
+std::vector<uint8_t> pack_ternary_base3(const int8_t* w, size_t count);
+void unpack_ternary_base3(const uint8_t* packed, size_t count, int8_t* w);
+
 // Each entry kept independently with probability p: same expected density
 // as a d-regular mask with p = d / n, but columns hold different counts.
 std::vector<uint8_t> random_bernoulli_mask(size_t n, double p, uint32_t seed);
