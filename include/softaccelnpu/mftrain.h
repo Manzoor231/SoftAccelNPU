@@ -54,6 +54,13 @@ struct Config {
     // depend on how the gradient is scaled.
     int optimizer = 0;
     int lion_b1 = 3, mom_shift = 3;
+    // Hidden activation scaling. 0: shift so the largest |h| fits abits.
+    // m > 0: shift so the mean |h| is about 2^m (mean estimated as
+    // 2^(msb(sum |h|) - msb(count)), shifts only), then saturate at
+    // +-(2^abits - 1). Uses more of the 6 bits for typical values. On MNIST
+    // mean_shift 4 (with ubits 9) was best on validation; on digits it was
+    // not, so the default configs keep 0 (docs/math_review.md section 8).
+    int mean_shift = 0;
     // Trainer throws std::invalid_argument unless: abits 1..6 for RR (1..7
     // ternary), gbits 1..7, ubits and latent_bits 1..15, lr_shift 0..14,
     // thr 0..32767, clip 1..32767, the other shifts 0..15, optimizer 0 or 1.

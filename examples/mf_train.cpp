@@ -12,7 +12,7 @@
 // learning rate is multiplied by 1/2 for FP32. 0 (default) keeps it fixed.
 // --set changes one field of the multiplication-free Config (thr,
 // lr_shift, drop_shift, abits, gbits, ubits, latent_bits, clip, leak_shift,
-// optimizer, lion_b1, mom_shift).
+// optimizer, lion_b1, mom_shift, mean_shift).
 //
 // Datasets: tools/multfree/export_dataset.py writes them (SANPUDS1 format).
 // --dump writes each multiplication-free run's latent weights to
@@ -168,6 +168,7 @@ int main(int argc, char** argv) {
                                : kv.first == "leak_shift" ? &cfg.leak_shift
                                : kv.first == "optimizer" ? &cfg.optimizer : kv.first == "lion_b1" ? &cfg.lion_b1
                                : kv.first == "mom_shift" ? &cfg.mom_shift
+                               : kv.first == "mean_shift" ? &cfg.mean_shift
                                : nullptr;
                     if (!field) {
                         std::fprintf(stderr, "unknown --set key %s\n", kv.first.c_str());

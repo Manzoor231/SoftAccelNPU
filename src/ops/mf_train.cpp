@@ -211,7 +211,8 @@ Trainer::Trainer(const Config& cfg, const Dataset& train) : cfg_(cfg) {
     if (!in(cfg.batch, 1, 1 << 24) || !in(cfg.abits, 1, cfg.code == WeightCode::RR ? 6 : 7) || !in(cfg.gbits, 1, 7) ||
         !in(cfg.ubits, 1, 15) || !in(cfg.latent_bits, 1, 15) || !in(cfg.lr_shift, 0, 14) || !in(cfg.thr, 0, 32767) ||
         !in(cfg.clip, 1, 32767) || !in(cfg.drop_shift, 0, 15) || !in(cfg.leak_shift, 0, 15) ||
-        !in(cfg.optimizer, 0, 1) || !in(cfg.lion_b1, 0, 15) || !in(cfg.mom_shift, 0, 15))
+        !in(cfg.optimizer, 0, 1) || !in(cfg.lion_b1, 0, 15) || !in(cfg.mom_shift, 0, 15) ||
+        !in(cfg.mean_shift, 0, cfg.abits))
         throw std::invalid_argument("Trainer: a Config field is out of range (see mftrain.h)");
     const size_t nl = cfg.sizes.size() - 1;
     layers_.resize(nl);
@@ -262,7 +263,21 @@ void Trainer::forward(size_t B, const int8_t* x0, std::vector<std::vector<int8_t
         auto& a = acts[l + 1];
         a.resize(B * ly.J);
         const int leak = cfg_.leak_shift;
-        if (leak == 0) {
+        if (cfg_.mean_shift > 0) {
+            // Mean-based shift with saturation (Config::mean_shift).
+            uint64_t sum = 0;
+            for (int32_t z : pre[l]) {
+                const int32_t h = z > 0 ? z : (leak ? asr(z, leak) : 0);
+                sum += static_cast<uint32_t>(h < 0 ? -h : h);
+            }
+            const int s = sum ? std::max(msb(sum) - msb(a.size()) - cfg_.mean_shift, 0) : 0;
+            const int32_t amax = (1 << cfg_.abits) - 1;
+            for (size_t i = 0; i < a.size(); ++i) {
+                const int32_t z = pre[l][i];
+                const int32_t h = asr(z > 0 ? z : (leak ? asr(z, leak) : 0), s);
+                a[i] = static_cast<int8_t>(std::min(std::max(h, -amax), amax));
+            }
+        } else if (leak == 0) {
             int32_t mx = 0;
             for (int32_t z : pre[l]) mx = std::max(mx, z);
             const int s = norm_shift(static_cast<uint64_t>(mx), cfg_.abits);

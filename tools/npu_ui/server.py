@@ -27,11 +27,12 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 RESULTS = ROOT / "docs" / "results"
 GROUPS = {"all", "fp32", "int8", "int4", "strassen", "sparse", "tune", "decode", "combo", "young", "ternary", "lut"}
-# Training data sets: files written by tools/multfree/export_dataset.py, hidden layer sizes.
+# Training data sets: files written by tools/multfree/export_dataset.py, hidden layer sizes,
+# extra mf_train arguments (the MNIST settings were chosen on a validation split, round 6).
 DATASETS = {
-    "digits": ("build/data/digits", "128,128"),
-    "digits32": ("build/data/digits32", "512,512"),
-    "mnist": ("build/data/mnist", "256,256"),
+    "digits": ("build/data/digits", "128,128", []),
+    "digits32": ("build/data/digits32", "512,512", []),
+    "mnist": ("build/data/mnist", "256,256", ["--halve-every", "3", "--set", "mean_shift=4", "--set", "ubits=9"]),
 }
 MAKE_DATA = {
     "digits": "python tools/multfree/export_dataset.py --out build/data  (needs numpy and scikit-learn)",
@@ -84,12 +85,12 @@ def run_train(dataset, epochs, seeds):
     binary = find_binary("mf_train")
     if not binary:
         return {"error": "mf_train not found. Build first: cmake --build build -j --config Release"}
-    prefix, hidden = DATASETS[dataset]
+    prefix, hidden, extra = DATASETS[dataset]
     train, test = ROOT / (prefix + "_train.bin"), ROOT / (prefix + "_test.bin")
     if not train.is_file() or not test.is_file():
         return {"error": f"{dataset} data not found. Create it with: {MAKE_DATA[dataset]}"}
     args = [str(binary), "--json", "--train", str(train), "--test", str(test), "--hidden", hidden,
-            "--epochs", str(epochs), "--seeds", str(seeds)]
+            "--epochs", str(epochs), "--seeds", str(seeds)] + extra
     proc = subprocess.run(args, capture_output=True, text=True, timeout=4 * 3600)
     try:
         data = json.loads(proc.stdout)

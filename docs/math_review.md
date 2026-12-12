@@ -417,7 +417,51 @@ Each cell gives the mean test accuracy over the seeds and, in brackets, the medi
 - **Where the time goes.** The weight gradient (`gemm_pow2_outer`, about 12 GMAC/s) is now the largest part of a training step. A layout that keeps 8 pre-shifted copies of the activations would turn it into pure row additions.
 - **Which machine.** Everything ran on the cloud VM. The Ryzen 5 3600 has not been measured.
 
-## 8. Open items
+## 8. Round 6: closing the MNIST gap
+
+Plan: find where the multiplication-free trainer loses accuracy on MNIST, fix the largest loss with shifts only, and choose every setting on validation splits. The test sets are used once, for the final run.
+
+**Diagnosis.** Each hidden layer was scaled so that its largest value is 63. The mean activation was then only 4 to 9 (section 7), so typical values used about 3 of the 6 bits. Two other suspects were checked as well:
+- Gradient precision: 5 or 6 gradient bits instead of 7 cost 4 to 8 points on validation, so the gradients already need all their bits.
+- Training length: 20 epochs instead of 10 added only 0.1 points.
+
+**Change: mean-based scaling (`Config::mean_shift`).**
+- The mean is estimated as 2^(msb(sum |h|) - msb(count)), which needs only adds, compares and shifts.
+- Each layer is then shifted so that its mean |h| is about 2^m, and values saturate at +-63.
+- The Python reference got the same function (`mean_normalize` in `mf2_train.py`), and the AST check still passes.
+- `check_cpp_matches.py` now also checks this setting ("rr-mean"). C++ and Python are bit-identical, and a planted off-by-one in the shift makes the check fail.
+
+**Validation (MNIST, last 10,000 training images, 1 seed).** Raw data: `docs/results/mf_train-mnist-round6-validation-2026-12-12.txt`.
+
+| Setting | RR |
+|---|---:|
+| round 5 (max scaling) | 96.2% |
+| mean_shift 2 / 3 / 4 / 5 | 95.5% / 96.5% / 97.0% / 96.8% |
+| mean_shift 4, update bits 9 (chosen) | 97.1% |
+
+Tried and dropped, because no gain beyond noise showed on validation:
+- the same mean scaling for gradients;
+- two NAF digits for weight gradients (also 25% slower);
+- other step sizes, thresholds and momentum.
+
+Hidden layers twice as wide were still worse (94.8%).
+
+On the digits validation split (250 images), mean scaling did not help: 96.1% against 96.7%, where one image is 0.4 points. So the default configurations stay as in round 5, and the MNIST runs pass `--set mean_shift=4 --set ubits=9`. The browser lab does the same for MNIST.
+
+**Test result.** MNIST, 784-256-256-10, 10 epochs, step halved every 3 epochs, 3 seeds, all four trainers in one run. Raw output: `docs/results/mf_train-mnist-round6-2026-12-12.txt`.
+
+| Trainer | Test accuracy | Range | Epoch |
+|---|---:|---:|---:|
+| RR gap weights, no multiplies | **96.9%** (round 5: 95.9%) | 96.9-97.0 | 2.84 s |
+| ternary, no multiplies | 96.8% (round 5: 95.9%) | 96.4-97.2 | 3.42 s |
+| FP32, SGD + hinge | 98.2% | 98.1-98.3 | 3.23 s |
+| FP32, Adam | 98.4% | 98.4-98.5 | 3.48 s |
+
+The gap to FP32 with the same loss fell from 2.3 to 1.3 points. In this run RR was 1.14x faster per epoch than FP32 with hinge loss. The VM ran faster overall than in round 5, so compare times only within one run.
+
+**What is left.** The remaining cause is not identified. Fewer gradient bits hurt badly, while two-digit weight gradients and wider layers did not help. Untested candidates: stochastic rounding of the hidden gradients with a shift-register random source, and a per-layer fixed shift for deployment.
+
+## 9. Open items
 
 - Re-run `npu_lab` and `measured_bench` on the Ryzen 5 3600 and replace the provisional numbers.
 - Strassen with additions fused into packing.
@@ -427,6 +471,6 @@ Each cell gives the mean test accuracy over the seeds and, in brackets, the medi
 - Young-diagram masks with INT4 storage for decode, and a test on a real language model layer (a larger task than digits).
 - Train with a Ramanujan mask from the start rather than pruning a dense model.
 - Train or fine-tune a small model with a Ramanujan block mask to measure accuracy.
-- Close the MNIST gap of the multiplication-free trainer (95.9% against 98.2%). First try scaling activations by their mean, computed with shifts, instead of their maximum. Then fix one shift per layer for deployment and test a small language model.
+- Close the rest of the MNIST gap (96.9% against 98.2% after round 6): stochastic rounding of hidden gradients, a fixed shift per layer for deployment, then a small language model.
 - A faster weight-gradient kernel: keep 8 pre-shifted copies of the activations so that `gemm_pow2_outer` becomes pure row additions.
 - Why RR k=3 trails k=2: tune the step size per k.

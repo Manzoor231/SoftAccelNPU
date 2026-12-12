@@ -54,7 +54,20 @@ def act_code(h, k):
     return mf.rr_decode(s, e)
 
 
-def forward(Ws, x0, k, abits, leak_shift=0):
+def mean_normalize(h, abits, mean_shift):
+    """Shift so the mean |h| is about 2^mean_shift, the mean estimated as
+    2^(msb(sum |h|) - msb(count)); then saturate at +-(2^abits - 1).
+    Matches Config::mean_shift in src/ops/mf_train.cpp."""
+    total = int(np.abs(h).sum())
+    if total == 0:
+        return h
+    lm = int(mf.msb(np.array([total]))[0]) - int(mf.msb(np.array([h.size]))[0])
+    s = max(lm - mean_shift, 0)
+    amax = (1 << abits) - 1
+    return np.clip(h >> s, -amax, amax)
+
+
+def forward(Ws, x0, k, abits, leak_shift=0, mean_shift=0):
     xs, pre = [], []
     x = act_code(x0, k)
     for li, W in enumerate(Ws):
@@ -64,7 +77,10 @@ def forward(Ws, x0, k, abits, leak_shift=0):
         if li == len(Ws) - 1:
             return xs, pre, z
         h = np.where(z > 0, z, (z >> leak_shift) if leak_shift else 0)
-        h, _ = mf.shift_normalize(h, abits)
+        if mean_shift:
+            h = mean_normalize(h, abits, mean_shift)
+        else:
+            h, _ = mf.shift_normalize(h, abits)
         x = act_code(h, k)
 
 
@@ -123,7 +139,7 @@ def exact_outer(x, g, nbits=9):
 
 def train(Xtr, ytr, sizes, epochs=30, batch=32, seed=1, lr_shift=3, thr=512, clip=4096,
           abits=6, gbits=7, ubits=9, latent_bits=12, wcode="rr", k=0, dw="stoch", on_epoch=None,
-          drop_shift=0, leak_shift=0, optimizer=0, mom_shift=3, lion_b1=3):
+          drop_shift=0, leak_shift=0, optimizer=0, mom_shift=3, lion_b1=3, mean_shift=0):
     """optimizer 0: momentum, L -= M >> lr_shift. optimizer 1: sign of
     momentum as in the Lion optimizer: c = (2^b1 - 1) M + 2^mom_shift g,
     L -= sign(c) << lr_shift; in both, M = M - (M >> mom_shift) + g."""
@@ -138,7 +154,7 @@ def train(Xtr, ytr, sizes, epochs=30, batch=32, seed=1, lr_shift=3, thr=512, cli
         for start in range(0, len(Xtr), batch):
             idx = order[start:start + batch]
             Ws = [project(L, thr, wcode) for L in Ls]
-            xs, pre, scores = forward(Ws, Xtr[idx], k, abits, leak_shift)
+            xs, pre, scores = forward(Ws, Xtr[idx], k, abits, leak_shift, mean_shift)
             g = hinge_grad(scores, ytr[idx])
             for li in range(nl - 1, -1, -1):
                 if li == nl - 1:
@@ -226,6 +242,6 @@ def hinge_grad(scores, y):
     return g
 
 
-def count_correct(Ws, X, y, k=0, abits=6, leak_shift=0):
-    _, _, scores = forward(Ws, X, k, abits, leak_shift)
+def count_correct(Ws, X, y, k=0, abits=6, leak_shift=0, mean_shift=0):
+    _, _, scores = forward(Ws, X, k, abits, leak_shift, mean_shift)
     return int((scores.argmax(1) == y).sum()), len(y)
