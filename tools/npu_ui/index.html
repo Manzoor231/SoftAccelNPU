@@ -76,6 +76,7 @@
           <option value="combo">combo: INT4 + Ramanujan mask (4x size)</option>
           <option value="young">young: Young-diagram (partition) weights (2x size)</option>
           <option value="ternary">ternary: multiplication-free layer, adds and sign flips only (2x size)</option>
+          <option value="lut">lut: Rogers&ndash;Ramanujan gap weights, table lookup, no multiply (2x size)</option>
         </select></label>
       <label>Size n<select id="size"><option>256</option><option>512</option><option selected>1024</option><option>2048</option></select></label>
       <label>Runs<input id="runs" type="number" min="1" max="50" value="5" style="width:70px"></label>
@@ -96,11 +97,38 @@
     <div class="legend">
       <span><span class="swatch" style="background:var(--before)"></span>before (old kernel)</span>
       <span><span class="swatch" style="background:var(--after)"></span>after (new kernel)</span>
-      <span><span class="swatch" style="background:var(--experiment)"></span>experiment (Strassen, Ramanujan sparsity)</span>
+      <span><span class="swatch" style="background:var(--experiment)"></span>experiment (Strassen, Ramanujan sparsity, multiplication-free)</span>
     </div>
     <div id="chart"></div>
     <details style="margin-top:12px"><summary>Table view</summary><div id="table"></div></details>
     <p class="note">Rates marked * divide the classical 2n&sup3; operation count by time, so a path that does less work (Strassen, sparse) shows as faster. Sparse results are exact against the masked dense product; whether a model keeps its accuracy with that mask is a training question.</p>
+  </section>
+
+  <section class="card">
+    <h2>Train without multiplying</h2>
+    <p class="note">Trains the same small network four ways on this computer: two trainers that use only adds, shifts, sign flips and table lookups (RR gap weights and ternary weights), and two FP32 trainers on the same library kernels. Accuracy is on held-out test images.</p>
+    <div class="controls">
+      <label>Data set
+        <select id="tr-data">
+          <option value="digits">digits: 8x8 images, 1,257 train (network 64-128-128-10)</option>
+          <option value="digits32">digits32: same images at 32x32 (network 1024-512-512-10)</option>
+          <option value="mnist">mnist: 60,000 train (network 784-256-256-10, minutes per epoch set)</option>
+        </select></label>
+      <label>Epochs<input id="tr-epochs" type="number" min="1" max="100" value="20" style="width:70px"></label>
+      <label>Seeds<input id="tr-seeds" type="number" min="1" max="5" value="1" style="width:70px"></label>
+      <button id="btn-train">Train</button>
+    </div>
+    <p class="status" id="tr-status"></p>
+    <div id="tr-out" hidden>
+      <p class="note" id="tr-meta"></p>
+      <div class="legend">
+        <span><span class="swatch" style="background:var(--experiment)"></span>no multiply</span>
+        <span><span class="swatch" style="background:var(--before)"></span>FP32 baseline</span>
+      </div>
+      <div class="group-title">Time per epoch (ms, lower is faster)</div>
+      <div id="tr-chart"></div>
+      <div id="tr-table" style="margin-top:10px"></div>
+    </div>
   </section>
 
   <section class="card">
@@ -122,11 +150,12 @@
         <tr><td>Highly composite block sizes</td><td>Cache blocks with many divisors (120, 360, 720) instead of powers of two.</td><td>Searched with verified runs: no consistent winner over powers of two. A larger K block helps either way.</td></tr>
         <tr><td>Regular mask + number partitioning</td><td>A Ramanujan mask gives every column equal work; greedy partitioning balances irregular masks.</td><td>Both kept. Same speed on 4 threads; the model predicts a gap on 12 threads.</td></tr>
         <tr><td>Young-diagram weights</td><td>Sort units by norm, keep a staircase of blocks chosen by a DP over integer partitions; run it through the conjugate partition.</td><td>Kernel + tests. Same accuracy as the best block mask on digits; faster than a scattered mask for 256 rows.</td></tr>
-        <tr><td>Rogers&ndash;Ramanujan gap codes (multiplication-free training)</td><td>Activations and gradients keep their top k signed powers of two with exponent gaps of at least 2 (the Rogers&ndash;Ramanujan condition); weights are ternary. Training and inference use only adds, shifts and sign flips.</td><td>Python trainer proven multiply-free by an AST check; C++ ternary kernel has no multiply instructions. Close to float accuracy on digits; no speed win on an FMA CPU; 20x smaller weights.</td></tr>
+        <tr><td>Rogers&ndash;Ramanujan gap codes (multiplication-free training)</td><td>Activations and gradients keep their top k signed powers of two with exponent gaps of at least 2 (the Rogers&ndash;Ramanujan condition); weights are ternary. Training and inference use only adds, shifts and sign flips.</td><td>Python trainer proven multiply-free by an AST check; C++ ternary kernel has no multiply instructions. Close to float accuracy on digits; the sign-flip kernel alone gave no speed win (see the next row for the one that does).</td></tr>
+        <tr><td>Rogers&ndash;Ramanujan gap weights + table lookup</td><td>Ternary weights whose nonzeros along each column are at least 2 apart. Every group of 4 is then the NAF of an integer in [&minus;10, 10]: 21 patterns, each a signed sum of at most 2 activations, so one 16-entry vpshufb table serves a group. Capacity is exactly 1 bit per weight; 31 weights fit in one int32.</td><td>Native kernels and trainer in the library, tested against references and bit-identical to the Python trainer. On the cloud VM the lookup kernel ran 3.5x faster than FP32 for 256 rows. Trains to within about 1 point of FP32 on digits; measured, not assumed: use the lut group and the training card above.</td></tr>
         <tr><td>Sum-of-parts codebook</td><td>Weights as sums of at most two powers of two (multiply-free).</td><td>Python study: equal to INT4 accuracy. Prior art (APoT).</td></tr>
         <tr><td>Bit budget partition</td><td>Exact DP splits a bit budget across rows.</td><td>Ties uniform at equal bits; allows 1.5 bits per weight.</td></tr>
         <tr><td>CRT / Ozaki scheme II</td><td>High-precision products from several small-integer GEMMs and the Chinese Remainder Theorem.</td><td>Research note only.</td></tr>
-        <tr><td>Table lookup (T-MAC)</td><td>Replace low-bit multiplies with vpshufb lookups.</td><td>Next step for INT4/INT2 weights.</td></tr>
+        <tr><td>Table lookup (T-MAC)</td><td>Replace low-bit multiplies with vpshufb lookups.</td><td>Done for RR gap weights (row above). INT4/INT2 weights are a next step.</td></tr>
       </tbody>
     </table>
   </section>
@@ -141,6 +170,7 @@ function kind(r) {
   if (r.group === "strassen" || r.group === "sparse" || r.group === "combo" || r.group === "young") return r.name.includes("classical") || r.name.includes("dense") ? "before" : "experiment";
   if (r.group === "tune") return r.name.startsWith("default") ? "before" : "experiment";
   if (r.group === "ternary") return r.name.startsWith("ternary") ? "experiment" : "before";
+  if (r.group === "lut") return r.name.includes("RR gap") ? "experiment" : "before";
   if (r.group === "decode") return r.name.startsWith("before") || r.name.startsWith("fp32") ? "before" : "after";
   return r.name.startsWith("before") ? "before" : "after";
 }
@@ -237,6 +267,78 @@ $("btn-lab").addEventListener("click", async () => {
   busy(false, d.error ? d.error : `Finished in ${((performance.now() - t0) / 1000).toFixed(1)} s` + (d.saved_as ? `, saved as ${d.saved_as}` : ""));
   if (!d.error) renderBench(d);
   if (d.saved_as) loadSaved(false);
+});
+
+const MODES = {
+  "rr": "RR gap weights: table lookups, shifts, adds",
+  "ternary": "ternary weights: sign flips, shifts, adds",
+  "fp32-hinge": "FP32, SGD with momentum, hinge loss",
+  "fp32-adam": "FP32, Adam, cross-entropy",
+};
+
+function renderTrain(d) {
+  $("tr-out").hidden = false;
+  $("tr-meta").textContent = `${d.dataset}: network ${d.arch}, ${d.epochs} epochs, batch ${d.batch}, ${d.train} train and ${d.test} test images, ${d.threads} threads. Command: ${d.command}`;
+  const modes = [...new Set(d.runs.map((r) => r.mode))];
+  const med = (a) => { const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
+  const rows = modes.map((m) => {
+    const rs = d.runs.filter((r) => r.mode === m);
+    const acc = rs.map((r) => r.accuracy);
+    return { mode: m, n: rs.length, mean: acc.reduce((a, b) => a + b, 0) / acc.length, lo: Math.min(...acc), hi: Math.max(...acc),
+             ms: med(rs.map((r) => r.epoch_ms)), bpw: rs[0].state_bytes / rs[0].weights, phases: rs[0].phases_ms };
+  });
+  const max = Math.max(...rows.map((r) => r.ms)) * 1.08;
+  const labelW = 300, barW = 520, rowH = 26, w = labelW + barW + 90, h = rows.length * rowH + 22;
+  const svgNS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(svgNS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+  svg.setAttribute("width", "100%");
+  svg.style.maxWidth = w + "px";
+  for (let t = 0; t <= 4; t++) {
+    const x = labelW + (barW * t) / 4;
+    svg.insertAdjacentHTML("beforeend", `<line x1="${x}" x2="${x}" y1="0" y2="${h - 18}" stroke="var(--grid)"/>` +
+      `<text x="${x}" y="${h - 4}" text-anchor="middle">${(max * t / 4).toFixed(max < 40 ? 1 : 0)}</text>`);
+  }
+  rows.forEach((r, i) => {
+    const y = i * rowH + 4, len = Math.max(6, (r.ms / max) * barW);
+    const color = r.mode.startsWith("fp32") ? "var(--before)" : "var(--experiment)";
+    const g = document.createElementNS(svgNS, "g");
+    g.innerHTML =
+      `<rect x="0" y="${y - 2}" width="${w}" height="${rowH}" fill="transparent"/>` +
+      `<text x="${labelW - 8}" y="${y + 13}" text-anchor="end" style="fill:var(--text-primary)">${esc(r.mode)}</text>` +
+      `<path d="M${labelW},${y + 2} h${len - 4} a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-${len - 4} z" fill="${color}"/>` +
+      `<text x="${labelW + len + 6}" y="${y + 13}" style="fill:var(--text-primary)">${r.ms.toFixed(1)} ms</text>`;
+    g.addEventListener("mousemove", (e) => {
+      tip.style.display = "block";
+      tip.style.left = e.clientX + 14 + "px";
+      tip.style.top = e.clientY + 10 + "px";
+      tip.innerHTML = `<b>${esc(r.mode)}</b><br>${esc(MODES[r.mode] || "")}<br>epoch ${r.ms.toFixed(1)} ms (median of ${r.n} seed${r.n > 1 ? "s" : ""})<br>` +
+        `test accuracy ${(100 * r.mean).toFixed(2)}%` +
+        (r.phases ? `<br><span style="color:var(--text-secondary)">whole run: weights ${r.phases.weights.toFixed(0)}, forward ${r.phases.forward.toFixed(0)}, backward ${r.phases.backward.toFixed(0)}, update ${r.phases.update.toFixed(0)} ms</span>` : "");
+    });
+    g.addEventListener("mouseleave", () => (tip.style.display = "none"));
+    svg.appendChild(g);
+  });
+  $("tr-chart").innerHTML = "";
+  $("tr-chart").appendChild(svg);
+  $("tr-table").innerHTML = "<table><thead><tr><th>mode</th><th>arithmetic</th><th>test accuracy</th><th>epoch</th><th>training state per weight</th></tr></thead><tbody>" +
+    rows.map((r) => `<tr><td>${esc(r.mode)}</td><td>${esc(MODES[r.mode] || "")}</td>` +
+      `<td class="num">${(100 * r.mean).toFixed(2)}%${r.n > 1 ? ` (${(100 * r.lo).toFixed(1)} to ${(100 * r.hi).toFixed(1)})` : ""}</td>` +
+      `<td class="num">${r.ms.toFixed(1)} ms</td><td class="num">${r.bpw} bytes</td></tr>`).join("") +
+    "</tbody></table>";
+}
+
+$("btn-train").addEventListener("click", async () => {
+  const q = new URLSearchParams({ dataset: $("tr-data").value, epochs: $("tr-epochs").value, seeds: $("tr-seeds").value });
+  $("btn-train").disabled = true;
+  busy(true, "");
+  $("tr-status").textContent = "Training. Close other heavy apps for steadier times…";
+  const t0 = performance.now();
+  const d = await (await fetch("/api/train?" + q, { method: "POST" })).json();
+  $("btn-train").disabled = false;
+  busy(false, "");
+  $("tr-status").textContent = d.error ? d.error : `Finished in ${((performance.now() - t0) / 1000).toFixed(1)} s`;
+  if (!d.error) renderTrain(d);
 });
 
 (async () => {

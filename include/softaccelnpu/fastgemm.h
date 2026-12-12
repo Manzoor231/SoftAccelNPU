@@ -140,10 +140,56 @@ std::vector<uint32_t> conjugate_partition(const std::vector<uint32_t>& lam, size
 // with no multiply instruction (vpsignw + vpaddw). C = X * W. See ternary.cpp.
 void gemm_ternary(size_t M, size_t N, size_t K, const int8_t* X, size_t ldx, const int8_t* W, size_t ldw,
                   int32_t* C, size_t ldc);
+// C = X * Wt^T with Wt given as N x K row-major (no transposed copy needed).
+void gemm_ternary_bt(size_t M, size_t N, size_t K, const int8_t* X, size_t ldx, const int8_t* Wt, size_t ldwt,
+                     int32_t* C, size_t ldc);
 
 // Base-3 storage: 5 ternary weights per byte (1.6 bits per weight).
 std::vector<uint8_t> pack_ternary_base3(const int8_t* w, size_t count);
 void unpack_ternary_base3(const uint8_t* packed, size_t count, int8_t* w);
+
+// Rogers-Ramanujan gap weights (RR weights): ternary weights in which no two
+// neighbours inside a group of 4 along K are both nonzero. Such a group is
+// the non-adjacent form (NAF) of one integer u = w0 + 2 w1 + 4 w2 + 8 w3 in
+// [-10, 10], so it is stored as one byte |u| | sign << 4 and multiplied by a
+// 16-entry table of signed sums of at most 2 activations (one vpshufb for 32
+// columns and 4 weights). See rr_lut.cpp and docs/math_review.md section 7.
+struct RRWeights {
+    size_t K = 0, N = 0, G = 0, Np = 0;  // G = ceil(K / 4) groups, Np = N rounded up to 32
+    std::vector<uint8_t> codes;          // [Np / 32][G][32]
+};
+// Throws std::invalid_argument for a value outside {-1, 0, 1} or two
+// neighbouring nonzeros inside a group of 4.
+RRWeights pack_rr_weights(const int8_t* W, size_t K, size_t N, size_t ldw);
+void unpack_rr_weights(const RRWeights& P, int8_t* W, size_t ldw);
+// Same codes as pack_rr_weights without validation, reusing P's buffer; for
+// weights that are RR by construction (project_rr output), every step.
+void repack_rr_weights(const int8_t* W, size_t K, size_t N, size_t ldw, RRWeights& P);
+// C = X * W, exact int32, no multiply instruction (vpshufb, vpsignb, shifts,
+// adds). X values must be in [-63, 63] so every table entry fits in int8;
+// throws std::invalid_argument otherwise.
+void gemm_rr_lut(size_t M, const int8_t* X, size_t ldx, const RRWeights& W, int32_t* C, size_t ldc);
+
+// Best RR weights for int16 latent weights L (K x N, row-major) by dynamic
+// programming: along each column the kept positions differ by at least 2 and
+// maximize the sum of max(|L| - thr, 0) (a maximum-weight independent set on
+// a path); kept weights take the sign of L. Ties keep fewer weights. Matches
+// project_rr in tools/multfree/rr_weights.py.
+void project_rr(const int16_t* L, size_t K, size_t N, int thr, int8_t* W);
+
+// Storage at about 1.03 bits per weight: a window of 31 ternary weights with
+// no two adjacent nonzeros is the NAF of the integer sum of w_i 2^i, which
+// fits in an int32. Words are laid out [ceil(K / 31)][N]. Throws
+// std::invalid_argument if a window has adjacent nonzeros.
+std::vector<int32_t> pack_naf31(const int8_t* W, size_t K, size_t N, size_t ldw);
+void unpack_naf31(const int32_t* words, size_t K, size_t N, int8_t* W, size_t ldw);
+
+// C (K x N, int32) = X^T * P, X is B x K int8, P is B x N signed powers of
+// two as codes: 0 is 0, c > 0 is 2^(c-1), c < 0 is -2^(-c-1), |c| <= 16.
+// Exact, with vpsllvd + vpsignd + vpaddd and no multiply. Rows of P that are
+// all zero are skipped, which gives the same result.
+void gemm_pow2_outer(size_t B, size_t K, size_t N, const int8_t* X, size_t ldx, const int8_t* P, size_t ldp,
+                     int32_t* C, size_t ldc);
 
 // Each entry kept independently with probability p: same expected density
 // as a d-regular mask with p = d / n, but columns hold different counts.

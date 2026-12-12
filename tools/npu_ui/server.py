@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Browser UI for SoftAccelNPU.
 
-Runs the differential tests and the verified benchmark (npu_lab) on this
-machine and shows the results in a browser. Python standard library only,
-no installs. Listens on 127.0.0.1, so only this computer can reach it.
+Runs the differential tests, the verified benchmark (npu_lab) and the
+multiplication-free trainer (mf_train) on this machine and shows the results
+in a browser. Python standard library only, no installs, no downloads.
+Listens on 127.0.0.1, so only this computer can reach it.
 
     cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
     cmake --build build -j --config Release
@@ -25,7 +26,19 @@ from urllib.parse import parse_qs, urlparse
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 RESULTS = ROOT / "docs" / "results"
-GROUPS = {"all", "fp32", "int8", "int4", "strassen", "sparse", "tune", "decode", "combo", "young", "ternary"}
+GROUPS = {"all", "fp32", "int8", "int4", "strassen", "sparse", "tune", "decode", "combo", "young", "ternary", "lut"}
+# Training data sets: files written by tools/multfree/export_dataset.py, hidden layer sizes.
+DATASETS = {
+    "digits": ("build/data/digits", "128,128"),
+    "digits32": ("build/data/digits32", "512,512"),
+    "mnist": ("build/data/mnist", "256,256"),
+}
+MAKE_DATA = {
+    "digits": "python tools/multfree/export_dataset.py --out build/data  (needs numpy and scikit-learn)",
+    "digits32": "python tools/multfree/export_dataset.py --out build/data --upscale 4  (needs numpy and scikit-learn)",
+    "mnist": "python tools/multfree/export_dataset.py --out build/data --mnist path/to/mnist.npz"
+             "  (the 11 MB MNIST file is not downloaded for you)",
+}
 RUN_LOCK = threading.Lock()  # one benchmark at a time, or runs disturb each other's timings
 
 
@@ -67,6 +80,27 @@ def run_lab(group, size, runs):
     return data
 
 
+def run_train(dataset, epochs, seeds):
+    binary = find_binary("mf_train")
+    if not binary:
+        return {"error": "mf_train not found. Build first: cmake --build build -j --config Release"}
+    prefix, hidden = DATASETS[dataset]
+    train, test = ROOT / (prefix + "_train.bin"), ROOT / (prefix + "_test.bin")
+    if not train.is_file() or not test.is_file():
+        return {"error": f"{dataset} data not found. Create it with: {MAKE_DATA[dataset]}"}
+    args = [str(binary), "--json", "--train", str(train), "--test", str(test), "--hidden", hidden,
+            "--epochs", str(epochs), "--seeds", str(seeds)]
+    proc = subprocess.run(args, capture_output=True, text=True, timeout=4 * 3600)
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return {"error": "mf_train output was not JSON", "stdout": proc.stdout[-2000:], "stderr": proc.stderr[-2000:]}
+    data["exit_code"] = proc.returncode
+    data["dataset"] = dataset
+    data["command"] = " ".join(Path(a).name if i == 0 or a.endswith(".bin") else a for i, a in enumerate(args))
+    return data
+
+
 def saved_results():
     out = []
     for p in sorted(RESULTS.glob("*.json")):
@@ -103,6 +137,8 @@ class Handler(BaseHTTPRequestHandler):
                 "python": platform.python_version(),
                 "test_kernels": str(find_binary("test_kernels") or ""),
                 "npu_lab": str(find_binary("npu_lab") or ""),
+                "mf_train": str(find_binary("mf_train") or ""),
+                "datasets": {k: (ROOT / (v[0] + "_train.bin")).is_file() for k, v in DATASETS.items()},
             })
         elif url.path == "/api/saved":
             self._send(200, saved_results())
@@ -135,6 +171,19 @@ class Handler(BaseHTTPRequestHandler):
                 (RESULTS / f"{name}-{stamp}.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
                 result["saved_as"] = f"{name}-{stamp}.json"
             self._send(200, result)
+        elif url.path == "/api/train":
+            dataset = q.get("dataset", ["digits"])[0]
+            if dataset not in DATASETS:
+                self._send(400, {"error": "unknown dataset"})
+                return
+            try:
+                epochs = min(100, max(1, int(q.get("epochs", ["20"])[0])))
+                seeds = min(5, max(1, int(q.get("seeds", ["1"])[0])))
+            except ValueError:
+                self._send(400, {"error": "epochs and seeds must be integers"})
+                return
+            with RUN_LOCK:
+                self._send(200, run_train(dataset, epochs, seeds))
         else:
             self._send(404, {"error": "not found"})
 

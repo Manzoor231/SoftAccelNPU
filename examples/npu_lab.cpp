@@ -2,7 +2,7 @@
 // reports timings. The browser UI (tools/npu_ui) calls this with --json.
 //
 // Usage: npu_lab [--json] [--runs N] [--size N] [--group NAME]
-//   groups: fp32, int8, int4, strassen, sparse, tune, decode, combo, young, ternary
+//   groups: fp32, int8, int4, strassen, sparse, tune, decode, combo, young, ternary, lut
 //
 // Rules (docs/benchmark_checklist.md): a run counts only if its output
 // matches a reference; each case runs N times after a warmup; we report the
@@ -514,6 +514,85 @@ void run_ternary(size_t n, int runs) {
           [&] { return check_int(X8.data(), Wt.data(), Y.data(), M, N, K); }, note);
 }
 
+// Rogers-Ramanujan gap weights through the table-lookup kernel: 4 weights per
+// vpshufb, no multiply instruction. Weights come from the same DP projection
+// the trainer uses (density about 40%), activations are 6-bit as in training.
+std::vector<int8_t> random_rr_weights(size_t K, size_t N, int thr) {
+    std::vector<int16_t> L(K * N);
+    std::mt19937 r(11);
+    std::uniform_int_distribution<int> d(-2048, 2047);
+    for (auto& v : L) v = static_cast<int16_t>(d(r));
+    std::vector<int8_t> W(K * N);
+    fast::project_rr(L.data(), K, N, thr, W.data());
+    return W;
+}
+
+void run_lut(size_t n, int runs) {
+    char note[200];
+    {   // batched: training and prefill shape
+        const size_t M = 256, K = n, N = n;
+        std::vector<float> Xf(M * K), Wf(K * N), Yf(M * N);
+        std::vector<int8_t> X8(M * K), X6(M * K), W8(K * N), Wt(K * N);
+        std::vector<int32_t> Y(M * N);
+        fill(Xf);
+        fill(Wf);
+        fill_int(X8, -128, 127);
+        fill_int(X6, -63, 63);
+        fill_int(W8, -128, 127);
+        fill_int(Wt, -1, 1);
+        const auto Wr = random_rr_weights(K, N, 256);
+        const auto P = fast::pack_rr_weights(Wr.data(), K, N, N);
+        size_t nnz = 0;
+        for (int8_t w : Wr) nnz += w != 0;
+        const double ops = 2.0 * M * N * K;
+        std::snprintf(note, sizeof note, "weights %.1f MB at 32 bits", K * N * 4 / 1e6);
+        bench("lut", "fp32 (vfmadd)", sh(M, N, K), ops, "GOPS", runs,
+              [&] { fast::sgemm(M, N, K, Xf.data(), K, Wf.data(), N, Yf.data(), N, false); },
+              [&] { return check_fp32(Xf.data(), Wf.data(), Yf.data(), M, N, K, 1e-5 * K); }, note);
+        std::snprintf(note, sizeof note, "weights %.1f MB at 8 bits", K * N / 1e6);
+        bench("lut", "int8 (vpmaddwd)", sh(M, N, K), ops, "GOPS", runs,
+              [&] { fast::igemm_s8(M, N, K, X8.data(), K, W8.data(), N, Y.data(), N, false); },
+              [&] { return check_int(X8.data(), W8.data(), Y.data(), M, N, K); }, note);
+        bench("lut", "ternary, no multiply (vpsignw)", sh(M, N, K), ops, "GOPS", runs,
+              [&] { fast::gemm_ternary(M, N, K, X8.data(), K, Wt.data(), N, Y.data(), N); },
+              [&] { return check_int(X8.data(), Wt.data(), Y.data(), M, N, K); },
+              "repacks weights to int16 on every call");
+        std::snprintf(note, sizeof note,
+                      "no multiply; 4 weights per lookup; codes %.2f MB (2 bits), file 1.03 bits; density %.0f%%",
+                      P.codes.size() / 1e6, 100.0 * nnz / Wr.size());
+        bench("lut", "RR gap weights, table lookup (vpshufb)", sh(M, N, K), ops, "GOPS", runs,
+              [&] { fast::gemm_rr_lut(M, X6.data(), K, P, Y.data(), N); },
+              [&] { return check_int(X6.data(), Wr.data(), Y.data(), M, N, K); }, note);
+    }
+    {   // one token: LLM decode shape
+        const size_t K = 2 * n, N = 2 * n;
+        std::vector<float> Wf(K * N), xf(K), yf(N);
+        std::vector<int8_t> W4(K * N), x8(K), x6(K);
+        std::vector<int32_t> y(N);
+        fill(Wf);
+        fill(xf);
+        fill_int(W4, -8, 7);
+        fill_int(x8, -128, 127);
+        fill_int(x6, -63, 63);
+        const auto W4f = fast::pack_int4_weights(W4.data(), K, N, N);
+        const auto Wr = random_rr_weights(K, N, 256);
+        const auto P = fast::pack_rr_weights(Wr.data(), K, N, N);
+        const double ops = 2.0 * K * N;
+        std::snprintf(note, sizeof note, "weights %.0f MB", K * N * 4 / 1e6);
+        bench("lut", "decode: fp32 weights (sgemm small-M)", sh(1, N, K), ops, "GOPS", runs,
+              [&] { fast::sgemm(1, N, K, xf.data(), K, Wf.data(), N, yf.data(), N, false); },
+              [&] { return check_fp32(xf.data(), Wf.data(), yf.data(), 1, N, K, 1e-5 * K, 32); }, note);
+        std::snprintf(note, sizeof note, "weights %.1f MB; vpmaddubsw", K * N / 2e6);
+        bench("lut", "decode: int4 weights (gemm_s8s4)", sh(1, N, K), ops, "GOPS", runs,
+              [&] { fast::gemm_s8s4(1, x8.data(), K, W4f, y.data(), N); },
+              [&] { return check_int(x8.data(), W4.data(), y.data(), 1, N, K, 32); }, note);
+        std::snprintf(note, sizeof note, "no multiply; codes %.1f MB", P.codes.size() / 1e6);
+        bench("lut", "decode: RR gap weights (vpshufb)", sh(1, N, K), ops, "GOPS", runs,
+              [&] { fast::gemm_rr_lut(1, x6.data(), K, P, y.data(), N); },
+              [&] { return check_int(x6.data(), Wr.data(), y.data(), 1, N, K, 32); }, note);
+    }
+}
+
 std::string cpu_name() {
     std::ifstream f("/proc/cpuinfo");
     std::string line;
@@ -579,6 +658,7 @@ int main(int argc, char** argv) {
     if (want("combo")) run_combo(size * 4, runs);
     if (want("young")) run_young(size * 2, runs);
     if (want("ternary")) run_ternary(size * 2, runs);
+    if (want("lut")) run_lut(size * 2, runs);
 
     bool all_ok = true;
     for (auto& r : g_results) all_ok &= r.verified;

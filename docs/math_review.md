@@ -2,7 +2,7 @@
 
 Goal: a software NPU on a desktop CPU with no NPU hardware. This review checks the math in each kernel, fixes root causes, and tests ideas from Ramanujan's work and from fast matrix multiplication. An idea stays only if the differential tests prove it correct and `npu_lab` shows it faster. Negative results are listed too.
 
-All numbers come from `build/bin/npu_lab`, which checks every timed run against a reference. They were measured on a shared 4-vCPU cloud VM (Intel Xeon @ 2.10 GHz, AVX2 code only) and are provisional. That VM changes speed between processes (see item 8 of [benchmark_checklist.md](benchmark_checklist.md)), so compare rows from the same run. Raw data: [results/cloud-xeon-4vcpu-2026-12-11.json](results/cloud-xeon-4vcpu-2026-12-11.json). The Ryzen 5 3600 has not been measured yet.
+All numbers come from `build/bin/npu_lab`, which checks every timed run against a reference. They were measured on a shared 4-vCPU cloud VM (Intel Xeon @ 2.10 GHz, AVX2 code only) and are provisional. That VM changes speed between processes (see item 8 of [benchmark_checklist.md](benchmark_checklist.md)), so compare rows from the same run. Raw data: [results/cloud-xeon-4vcpu-2026-12-11.json](results/cloud-xeon-4vcpu-2026-12-11.json). Round 5 ran on a different host of the same kind (Intel Xeon @ 2.80 GHz, see section 7). The Ryzen 5 3600 has not been measured yet.
 
 ## Results at a glance
 
@@ -17,6 +17,8 @@ All numbers come from `build/bin/npu_lab`, which checks every timed run against 
 | Ramanujan-graph block sparsity, density 1/4 | 256x2048x2048 | 120 GFLOPS dense | 452 GFLOPS* | opt-in, exact vs masked dense |
 | Ramanujan-graph block sparsity, density 1/8 | 256x2048x2048 | 120 GFLOPS dense | 891 GFLOPS* | opt-in, exact vs masked dense |
 | Ternary, multiplication-free (`vpsignw`) | 256x2048x2048 | 20.0 ms FP32 | 21.9 ms | opt-in, exact, 1.6-bit weights, no speed win |
+| RR gap weights, table lookup, no multiply (round 5, 2.80 GHz host) | 256x2048x2048 | 18.75 ms FP32 | 5.42 ms | opt-in, exact, 1 bit per weight of information, 6-bit activations |
+| RR gap weights, one token (round 5, 2.80 GHz host) | 1x4096x4096 | 0.66 ms INT4 | 0.40 ms | opt-in, exact |
 
 \* Classical operation count (2MNK) divided by time. A path that does fewer operations shows a rate above the hardware peak; that is the point of those paths, and the rate column is only for comparing times.
 
@@ -258,7 +260,7 @@ At k=2 the multiplication-free run matches float training with the same loss, an
 - The C++ kernel `fast::gemm_ternary` uses `vpsignw` and `vpaddw`. The object file contains no vector multiply instructions.
 - At 256x2048x2048 on the cloud Xeon (`npu_lab --group ternary`, every run verified), it took 21.9 ms. FP32 FMA took 20.0 ms and INT8 `vpmaddwd` took 19.0 ms.
 - **On a CPU with fused multiply-add there is no speed win.** Multipliers on these chips are cheap and fully pipelined. The benefit is the 20x smaller weights, plus hardware with no multiplier at all.
-- The Python trainer is 50 to 100 times slower than the numpy float baselines, because it emulates codes with many integer array operations while the float baselines call optimized BLAS. Its timing says nothing about the method. A fast C++ trainer is an open item.
+- The Python trainer is 50 to 100 times slower than the numpy float baselines, because it emulates codes with many integer array operations while the float baselines call optimized BLAS. Its timing says nothing about the method. Round 5 adds a native C++ trainer (section 7).
 
 ### Ramanujan ideas that were looked at and not used
 
@@ -266,15 +268,165 @@ At k=2 the multiplication-free run matches float training with the same loss, an
 - Ramanujan's continued fractions: good for approximating functions such as exp or tanh. The hinge loss and ReLU need none of those, so there was nothing to approximate.
 - Partition congruences (p(5n+4) divisible by 5 and similar): no link to arithmetic cost found.
 
-## 7. Open items
+## 7. Round 5: Rogers-Ramanujan gap weights, a lookup kernel with no multiplies, and native training
+
+Goal: move the multiplication-free path from Python into the library itself, as C++ kernels and a C++ trainer. Search the newest work first, invent what is missing, then run it on this NPU and check it. Round 4 showed that the ternary sign-flip kernel is not faster than FP32 on a CPU with fused multiply-add. So the first question was whether any multiplication-free kernel can actually beat FP32 here.
+
+### Newest prior art (searched 2026-12-11 and 12)
+
+- **Table lookup for low-bit weights in CPU inference.** bitnet.cpp TL1 and TL2 (arXiv 2502.11880), T-MAC (2407.00088) and Vec-LUT (2512.06443). The weights are trained in float.
+- **Sherry (2601.07892, January 2026)** is the closest work. It uses 3:4 sparse ternary weights, stored as a sign plus a 4-bit index per group of 4 (1.25 bits per weight). Groups are looked up with `vpshufb`, and the model is trained with float quantization-aware training. "One small table per group of 4 weights" is therefore not new.
+- **Multiply-free ternary products.** FairyFuse (2604.20913) does a ternary matrix-vector product on CPU with AVX-512 masked add and subtract. BITCOS (2609.16338) stores a presence bitmap plus signs, below 1.58 bits per weight. Sparse-BitNet (2603.05168) and TENET (2509.13765) cover sparse ternary.
+- **Training.**
+  - TernGrad: ternary gradients, used to save communication.
+  - Lion (2302.06675): updates by the sign of the momentum.
+  - SR-STE: N:M sparse training that decays the pruned weights.
+
+  Every one of these trains with float arithmetic.
+
+### The invention: gap weights are NAF digits
+
+**RR gap weights.** These are ternary weights in which two nonzero weights in the same column are never neighbours along K. This is the Rogers-Ramanujan difference-2 condition, applied to positions rather than to the parts of a partition.
+
+**Why the condition gives a small code.**
+- A group of 4 such weights (w0, w1, w2, w3) is exactly the non-adjacent form (NAF) of the integer u = w0 + 2w1 + 4w2 + 8w3.
+- Every u in [-10, 10] has exactly one NAF, so there are 21 possible groups, against 81 for unconstrained ternary.
+- NAF(-u) = -NAF(u). A group can therefore be stored as |u| (4 bits) plus a sign bit.
+
+**Why it can be computed without multiplies.**
+- Each group has at most 2 nonzeros. Its product with 4 activations is therefore one of 11 signed sums of at most two activations: 0, x0, x1, x2 - x0, x2, x2 + x0, x3 - x1, x3 - x0, x3, x3 + x0, x3 + x1.
+- With 6-bit activations (|x| <= 63), every entry fits in int8 (at most 126). One 16-entry `vpshufb` table then serves 32 columns at a time.
+- Sherry's 3:4 groups can hold 3 nonzeros, and their sums reach 189. They do not fit int8 tables with 6-bit inputs.
+
+**Capacity is exactly 1 bit per weight.**
+- Count the length-n ternary strings with no two adjacent nonzeros. The count follows a(n) = a(n-1) + 2a(n-2), and a(n) = (2^(n+2) - (-1)^n) / 3.
+- The growth rate is exactly 2, so the constraint holds 1 bit per weight, against log2(3) = 1.58 for free ternary.
+- The finite count is a Jacobsthal-type sequence. Counting such strings by length and by number of nonzeros gives polynomials of the same kind as Schur's finite Rogers-Ramanujan polynomials.
+
+**Storage at 1.03 bits per weight (`pack_naf31`).**
+- a(31) < 2^32, so 31 weights fit in one 32-bit word: the word holds their NAF integer.
+- The densest 31-weight pattern is 0x55555555, which is below 2^31.
+- Unpacking takes five integer operations: x>>1, an add, an xor and two ands. They give the positive and the negative digit masks.
+
+### Kernels added to the library (`fastgemm.h`)
+
+| Function | What it does |
+|---|---|
+| `pack_rr_weights`, `unpack_rr_weights` | Checked packing. Throws on a value outside {-1, 0, 1} or on neighbours inside a group. |
+| `repack_rr_weights` | Unchecked, threaded packing for training, where `project_rr` already guarantees the gap rule. |
+| `gemm_rr_lut` | Batched and one-token product by table lookup: `vpshufb`, then `vpsllw` + `vpsignb` for the sign, then int16 adds. Flushes to int32 every 256 groups (256 x 126 = 32256). Throws if any activation has |x| > 63. |
+| `project_rr` | Exact projection of latent weights onto the gap rule. A dynamic program finds the maximum-weight set with no two neighbours on each column, 8 columns per AVX2 register. |
+| `pack_naf31`, `unpack_naf31` | The 1.03-bit storage format. |
+| `gemm_pow2_outer` | Weight gradient X^T P, where every entry of P is a signed power of two: `vpsllvd` + `vpsignd` + `vpaddd`. All-zero rows are skipped. |
+| `gemm_ternary_bt` | X W^T for ternary W, which gives the input gradient of the backward pass. |
+
+`tests/test_kernels.cpp` checks every function against a reference:
+- tail shapes for every function, all 21 patterns, and the int16 worst case;
+- rejection of invalid inputs;
+- `project_rr` against brute force over every gap-2 position set;
+- the threaded and one-core paths of each kernel.
+
+The suite now has 299 checks. Planted bugs were caught:
+- a block of 300 groups;
+- one wrong table entry;
+- one panel dropped in the threaded path.
+
+`objdump` finds no vector multiply or FMA instruction in `rr_lut.o`, `ternary.o` or `mf_train.o`:
+- The scalar `imul` and `mul` instructions compute array offsets, loop bounds and divisions by constants (for example /31).
+- The floating-point instructions in `train_epoch` and `stats` are the timers and the diagnostics.
+
+### Native trainer (`mftrain.h`, `src/ops/mf_train.cpp`, `examples/mf_train.cpp`)
+
+`mf::Trainer` trains an MLP with RR or ternary weights.
+
+| Part of a step | How it runs |
+|---|---|
+| Latent weights | int16, projected each step with `project_rr` (or a threshold for ternary) |
+| Forward pass | `gemm_rr_lut` or `gemm_ternary` |
+| Input gradient | `gemm_ternary_bt` |
+| Weight gradient | `gemm_pow2_outer`, with each gradient rounded to its leading NAF digit |
+| Activation | leaky ReLU z>>3 |
+| Activation and gradient precision | 6-bit activations, 7-bit gradients |
+| Loss | hinge |
+| Update | Lion-style sign-of-momentum step with shifts only: c = (2^3 - 1)M + 2^6 g, L -= sign(c) << s, M = M - M>>6 + g |
+
+**Matches the reference bit for bit.** The trainer is bit-identical to the Python reference `tools/multfree/mf2_train.py`, which the AST check shows has no multiplies. `tools/multfree/check_cpp_matches.py` compares the latent weights after 2 epochs, and CI runs it. A planted change of one shift made it fail.
+
+**Memory.** The training state is 4 bytes per weight (int16 latent and int16 momentum). FP32 Adam needs 12 bytes per weight plus the gradient.
+
+**FP32 baseline.** `mf::FloatTrainer` is the baseline: the same network and batches on `fast::sgemm`. Before comparing speed, it was given everything the integer trainer has:
+- threaded and vectorized SGD and Adam steps;
+- no transpose of the full weight matrix in the backward pass;
+- the same rule for running small products on one core;
+- a fix for denormals. Optimizer moments whose gradient is often zero only decay, and after about 600 steps they reach the denormal range, where x86 float arithmetic takes microcode assists. Late in training the Adam epoch on digits doubled, from 6 to 12 ms. Moments below 1e-30 are now set to zero. Integer training cannot hit this.
+
+Together these made the FP32 digits epoch 1.4x faster with hinge loss (8.5 to 6.0 ms) and 2.9x faster with Adam (16.2 to 5.6 ms). Accuracy did not change on digits (97.59% and 98.15%).
+
+### What failed on the way
+
+- **Stochastic ternary weight gradients.** They gave 77% validation accuracy on digits. Planes of 2 or 3 power-of-two terms gave 86 to 92%. Rounding each gradient to its leading NAF digit, deterministically, gave 94%.
+- **Plain momentum on the wide 1024-512-512 network.** It left 80 to 100% of first-layer units dead, and accuracy collapsed to 10 to 63%.
+  - A block-floating-point update did not help and was removed.
+  - Leaky ReLU stopped the collapse.
+  - Sign-of-momentum (Lion-style) steps fixed it.
+- **RR weights without the leak** still collapse on the small network.
+- **Threading.** Waking the thread pool costs about 50 µs on this VM. At batch 32 the small network spent about 90% of its time waking threads. Products below a size threshold now run on one core, and both trainers use the same rule. The digits epoch fell from 53 ms to 5.3 ms, with bit-identical results.
+- **MNIST hyperparameters.** The digits settings were not enough. Halving the step every 3 epochs was chosen on a validation split (the last 10,000 training images), and the same schedule is used for all four trainers. Raw output: `docs/results/mf_train-mnist-validation-2026-12-12.txt`.
+
+### Results
+
+Cloud VM with 4 vCPUs, AVX2 code only. The session moved hosts during this round, so these numbers come from an Intel Xeon @ 2.80 GHz, while rounds 1 to 4 ran on a 2.10 GHz Xeon. The VM is noisy, so compare only rows from the same run.
+
+**Kernel speed.** `npu_lab --group lut --runs 7`. Every timed output is checked; raw data: `docs/results/cloud-xeon-4vcpu-2026-12-12-round5-lut.json`.
+
+| Product | Shape | Path | Median |
+|---|---|---|---:|
+| batched | 256x2048x2048 | FP32 FMA | 18.75 ms |
+| | | INT8 `vpmaddwd` | 15.04 ms |
+| | | ternary, `vpsignw` (round 4) | 14.04 ms |
+| | | **RR gap weights, `vpshufb`, no multiply** | **5.42 ms** |
+| one token | 1x4096x4096 | FP32 small-M | 6.86 (range 4.1 to 13.4) ms |
+| | | INT4 `gemm_s8s4` | 0.66 ms |
+| | | **RR gap weights, no multiply** | **0.40 ms** |
+
+In this run the lookup kernel is 3.5x faster than FP32 for 256 rows and 1.6x faster than INT4 for one token. That makes it the first multiplication-free path here that beats the multiplying kernels. It works on fewer bits: 6-bit activations and weights at 1 bit of information each. So it is a speed win for networks trained for it, not a drop-in replacement for FP32.
+
+**Training.** `mf_train`: the same network, batches and split for all four trainers.
+
+| Data set (network, epochs, seeds) | RR gap weights | ternary | FP32 SGD + hinge | FP32 Adam |
+|---|---:|---:|---:|---:|
+| digits (64-128-128-10, 40, 3) | 96.8% (5.2 ms) | 96.4% (6.0 ms) | 97.6% (6.0 ms) | 98.2% (5.6 ms) |
+| digits32 (1024-512-512-10, 20, 3) | 97.3% (145 ms) | 96.2% (172 ms) | 97.0% (199 ms) | 98.5% (196 ms) |
+| MNIST (784-256-256-10, 10, 3) | 95.9% (3.48 s) | 95.9% (4.22 s) | 98.2% (4.55 s) | 98.4% (4.83 s) |
+| training state per weight | 4 bytes | 4 bytes | 8 bytes | 12 bytes |
+
+Each cell gives the mean test accuracy over the seeds and, in brackets, the median time per epoch. Raw output: `docs/results/mf_train-*-2026-12-12.txt`.
+
+- digits32 is the digits images scaled up to 32x32. It carries no new information and only tests wide layers.
+
+**Reading the results.**
+- **Accuracy on digits.** The multiplication-free trainers are 1.2 to 2.3 points below Adam. Against FP32 with the same hinge loss, RR is 0.8 points lower on digits and 0.3 points higher on digits32; both differences are within the spread across seeds.
+- **Accuracy on MNIST.** The gap is larger: 2.3 points below FP32 with the same loss and 2.5 below Adam at the same network size, even after the step schedule was chosen on a validation split. The 6-bit activations, 7-bit gradients and one-digit weight gradients cost accuracy on the larger task.
+- **Speed.** Per epoch, RR was faster than this library's FP32 trainer with the same loss at every size tried: 1.15x on digits, 1.4x on digits32 and 1.3x on MNIST. Before the FP32 baseline got the denormal fix, the MNIST gap looked like 2.1x; the fair number is 1.3x. The ternary trainer uses the sign-flip kernel for its forward pass rather than table lookup. It runs at 1.0x to 1.16x the speed of FP32 with hinge loss, and on digits it is slower than FP32 Adam. This compares two trainers on the same kernels and threading rule. It is not a comparison with a tuned framework such as PyTorch.
+- **Width did not help.** With hidden layers twice as wide (784-512-512-10, same settings, 3 seeds), RR dropped to 94.9% (94.0 to 95.4) on MNIST. Raw output: `docs/results/mf_train-mnist-rr512-2026-12-12.txt`. So the MNIST gap comes from the low-bit training arithmetic, not from network size. One measured symptom: each layer is scaled so that its largest activation is 63, and the mean hidden activation is then only 4 to 9. Typical values therefore use about 3 of the 6 bits. The next experiment is to scale by the mean, which shifts can compute, and saturate at 63.
+
+### Limits
+
+- **Evaluation batch.** Accuracy is measured with the whole test set as one batch, so activation shifts come from the maximum over the set; the Python reference does the same. A deployed model would fix one shift per layer from training data.
+- **Activation range.** The lookup kernel needs |x| <= 63. The trainer's 6-bit activations guarantee it, and the kernel throws if it is broken.
+- **Where the time goes.** The weight gradient (`gemm_pow2_outer`, about 12 GMAC/s) is now the largest part of a training step. A layout that keeps 8 pre-shifted copies of the activations would turn it into pure row additions.
+- **Which machine.** Everything ran on the cloud VM. The Ryzen 5 3600 has not been measured.
+
+## 8. Open items
 
 - Re-run `npu_lab` and `measured_bench` on the Ryzen 5 3600 and replace the provisional numbers.
 - Strassen with additions fused into packing.
-- A T-MAC style lookup kernel for INT4 and ternary weights.
+- A lookup kernel for INT4 weights (RR gap weights have one since round 5).
 - A fused INT8 decode kernel (INT8 weights at one token still go through the GEMM packing path: 8.3 ms).
 - `npu_lab --group tune` and `--group combo` on the Ryzen: K block 512, and the 12-thread balance model.
 - Young-diagram masks with INT4 storage for decode, and a test on a real language model layer (a larger task than digits).
 - Train with a Ramanujan mask from the start rather than pruning a dense model.
 - Train or fine-tune a small model with a Ramanujan block mask to measure accuracy.
-- A C++ multiplication-free trainer (RR codes plus `gemm_ternary`) to measure real training speed, and a test on a small language model.
+- Close the MNIST gap of the multiplication-free trainer (95.9% against 98.2%). First try scaling activations by their mean, computed with shifts, instead of their maximum. Then fix one shift per layer for deployment and test a small language model.
+- A faster weight-gradient kernel: keep 8 pre-shifted copies of the activations so that `gemm_pow2_outer` becomes pure row additions.
 - Why RR k=3 trails k=2: tune the step size per k.

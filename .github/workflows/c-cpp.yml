@@ -34,6 +34,26 @@ jobs:
     - name: Benchmark smoke run (every timed output checked, small sizes)
       run: ./build/bin/npu_lab --size 256 --runs 1
 
+    - name: Python scripts compile
+      run: python3 -m py_compile scripts/*.py examples/*.py tools/*.py tools/npu_ui/*.py tools/partition_lab/*.py tools/multfree/*.py
+
+    - name: Install numpy and scikit-learn
+      run: python3 -m pip install --quiet numpy scikit-learn
+
+    - name: Young-diagram DP matches brute force
+      run: python3 tools/partition_lab/test_young_dp.py
+
+    - name: Multiplication-free trainer has no multiplies and its codes are exact
+      run: |
+        python3 tools/multfree/check_no_multiply.py
+        python3 tools/multfree/test_mf_ops.py
+        python3 tools/multfree/test_rr_weights.py
+
+    - name: Native trainer matches the Python reference bit for bit
+      run: |
+        python3 tools/multfree/export_dataset.py --out build/data
+        python3 tools/multfree/check_cpp_matches.py --bin build/bin/mf_train --train build/data/digits_train.bin --test build/data/digits_test.bin
+
     - name: Browser UI server answers
       run: |
         python3 tools/npu_ui/server.py --no-browser --port 8765 &
@@ -41,17 +61,5 @@ jobs:
         sleep 2
         curl -sf http://127.0.0.1:8765/ | grep -q "SoftAccelNPU lab"
         curl -sf -X POST http://127.0.0.1:8765/api/tests | grep -q '"exit_code": 0'
+        curl -sf -X POST "http://127.0.0.1:8765/api/train?dataset=digits&epochs=1" | grep -q '"exit_code": 0'
         kill "$SERVER_PID"
-
-    - name: Python scripts compile
-      run: python3 -m py_compile scripts/*.py examples/*.py tools/*.py tools/npu_ui/*.py tools/partition_lab/*.py tools/multfree/*.py
-
-    - name: Young-diagram DP matches brute force
-      run: |
-        python3 -m pip install --quiet numpy scikit-learn
-        python3 tools/partition_lab/test_young_dp.py
-
-    - name: Multiplication-free trainer has no multiplies and its codes are exact
-      run: |
-        python3 tools/multfree/check_no_multiply.py
-        python3 tools/multfree/test_mf_ops.py

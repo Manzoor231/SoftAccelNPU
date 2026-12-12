@@ -5,7 +5,7 @@ import ast
 import os
 import sys
 
-FILES = ["mf_ops.py", "multfree_train.py"]
+FILES = ["mf_ops.py", "multfree_train.py", "rr_weights.py", "mf2_train.py"]
 BANNED_OPS = (ast.Mult, ast.MatMult, ast.Div, ast.FloorDiv, ast.Pow, ast.Mod)
 BANNED_CALLS = {"multiply", "dot", "matmul", "einsum", "prod", "divide", "true_divide", "floor_divide",
                 "power", "outer", "inner", "tensordot", "kron", "cumprod", "mean", "average", "std", "var",

@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -566,7 +567,10 @@ void test_staircase() {
 }
 
 void test_ternary() {
-    const Shape shapes[] = {{1, 1, 1}, {6, 32, 255}, {7, 33, 256}, {13, 70, 511}, {50, 64, 1000}, {3, 5, 2}};
+    // Products of 2M multiply-adds or more use the thread pool: {50, 64, 1000}
+    // splits rows across threads, {5, 1030, 520} (one row panel) splits columns.
+    const Shape shapes[] = {{1, 1, 1}, {6, 32, 255}, {7, 33, 256}, {13, 70, 511}, {50, 64, 1000}, {3, 5, 2},
+                            {5, 1030, 520}};
     for (const Shape& s : shapes) {
         std::vector<int8_t> X(s.M * s.K), W(s.K * s.N);
         fill_int(X.data(), X.size(), -128, 127);
@@ -576,6 +580,12 @@ void test_ternary() {
         std::string where;
         bool ok_ = equal_int(C.data(), ref_gemm_int(X.data(), W.data(), s.M, s.N, s.K), &where);
         check(ok_, "gemm_ternary " + shape_str(s) + " " + where);
+        std::vector<int8_t> Wt(s.N * s.K);
+        for (size_t k = 0; k < s.K; ++k)
+            for (size_t n = 0; n < s.N; ++n) Wt[n * s.K + k] = W[k * s.N + n];
+        std::vector<int32_t> C2(s.M * s.N, 9);
+        fast::gemm_ternary_bt(s.M, s.N, s.K, X.data(), s.K, Wt.data(), s.K, C2.data(), s.N);
+        check(C2 == C, "gemm_ternary_bt matches gemm_ternary " + shape_str(s));
     }
     {   // int16 bound: every product is -128 * -1 = 128, K = 1000 crosses 3 blocks of 255
         const size_t K = 1000, N = 32;
@@ -592,6 +602,217 @@ void test_ternary() {
         auto packed = fast::pack_ternary_base3(w.data(), count);
         fast::unpack_ternary_base3(packed.data(), count, back.data());
         check(w == back && packed.size() == (count + 4) / 5, "base-3 pack round trip, count " + std::to_string(count));
+    }
+}
+
+// Random RR weights: project random int16 latents (whole-column gap rule).
+std::vector<int8_t> random_rr(size_t K, size_t N, int thr) {
+    std::vector<int16_t> L(K * N);
+    std::uniform_int_distribution<int> d(-2000, 2000);
+    for (auto& v : L) v = static_cast<int16_t>(d(rng()));
+    std::vector<int8_t> W(K * N);
+    fast::project_rr(L.data(), K, N, thr, W.data());
+    return W;
+}
+
+bool no_adjacent_in_columns(const std::vector<int8_t>& W, size_t K, size_t N) {
+    for (size_t k = 1; k < K; ++k)
+        for (size_t n = 0; n < N; ++n)
+            if (W[k * N + n] != 0 && W[(k - 1) * N + n] != 0) return false;
+    return true;
+}
+
+template <class F>
+bool throws_invalid(F f) {
+    try {
+        f();
+    } catch (const std::invalid_argument&) {
+        return true;
+    }
+    return false;
+}
+
+void test_rr_lut() {
+    // {33, 130, 1030} is large enough for the threaded paths of project_rr,
+    // repack_rr_weights and gemm_rr_lut; the others run on one core.
+    const Shape shapes[] = {{1, 1, 1}, {1, 32, 4}, {2, 31, 3}, {3, 33, 5}, {4, 64, 63}, {5, 70, 1025},
+                            {9, 40, 128}, {1, 100, 2051}, {6, 1, 17}, {33, 130, 1030}};
+    for (const Shape& s : shapes) {
+        const auto W = random_rr(s.K, s.N, 300);
+        check(no_adjacent_in_columns(W, s.K, s.N), "project_rr gives no adjacent nonzeros " + shape_str(s));
+        const auto P = fast::pack_rr_weights(W.data(), s.K, s.N, s.N);
+        std::vector<int8_t> back(s.K * s.N, 9);
+        fast::unpack_rr_weights(P, back.data(), s.N);
+        check(back == W, "pack_rr_weights round trip " + shape_str(s));
+        fast::RRWeights R;
+        R.codes.assign(5, 1);  // stale buffer must be overwritten
+        fast::repack_rr_weights(W.data(), s.K, s.N, s.N, R);
+        check(R.codes == P.codes && R.G == P.G && R.Np == P.Np, "repack_rr_weights matches pack " + shape_str(s));
+        std::vector<int8_t> X(s.M * s.K);
+        fill_int(X.data(), X.size(), -63, 63);
+        std::vector<int32_t> C(s.M * s.N, 7);
+        fast::gemm_rr_lut(s.M, X.data(), s.K, P, C.data(), s.N);
+        std::string where;
+        check(equal_int(C.data(), ref_gemm_int(X.data(), W.data(), s.M, s.N, s.K), &where),
+              "gemm_rr_lut " + shape_str(s) + " " + where);
+    }
+    {   // all 21 group patterns, each as a column, both activation signs
+        const size_t K = 4, N = 21;
+        std::vector<int8_t> W(K * N);
+        for (int u = -10; u <= 10; ++u) {
+            const int a = u < 0 ? -u : u;
+            const int naf[11][4] = {{0, 0, 0, 0}, {1, 0, 0, 0}, {0, 1, 0, 0}, {-1, 0, 1, 0}, {0, 0, 1, 0},
+                                    {1, 0, 1, 0}, {0, -1, 0, 1}, {-1, 0, 0, 1}, {0, 0, 0, 1}, {1, 0, 0, 1},
+                                    {0, 1, 0, 1}};
+            int value = 0;
+            for (size_t i = 0; i < 4; ++i) {
+                const int w = u < 0 ? -naf[a][i] : naf[a][i];
+                W[i * N + (u + 10)] = static_cast<int8_t>(w);
+                value += w * (1 << i);
+            }
+            check(value == u, "NAF table digit sum for u = " + std::to_string(u));
+        }
+        const auto P = fast::pack_rr_weights(W.data(), K, N, N);
+        std::vector<int8_t> X = {63, -63, 17, -5, -63, 63, -1, 40};
+        std::vector<int32_t> C(2 * N);
+        fast::gemm_rr_lut(2, X.data(), K, P, C.data(), N);
+        std::string where;
+        check(equal_int(C.data(), ref_gemm_int(X.data(), W.data(), 2, N, K), &where),
+              "gemm_rr_lut all 21 group patterns " + where);
+    }
+    {   // int16 bound: every group contributes +-126 (two nonzeros, |x| = 63), K = 4096 is 4 blocks
+        const size_t K = 4096, N = 64;
+        std::vector<int8_t> W(K * N, 0), X(2 * K);
+        for (size_t k = 0; k < K; ++k)
+            for (size_t n = 0; n < N; ++n)
+                if (k % 4 == 1 || k % 4 == 3) W[k * N + n] = static_cast<int8_t>(n % 2 ? -1 : 1);
+        for (size_t k = 0; k < K; ++k) {
+            X[k] = 63;
+            X[K + k] = -63;
+        }
+        const auto P = fast::pack_rr_weights(W.data(), K, N, N);
+        std::vector<int32_t> C(2 * N);
+        fast::gemm_rr_lut(2, X.data(), K, P, C.data(), N);
+        bool ok = true;
+        for (size_t n = 0; n < N; ++n) {
+            const int32_t want = (n % 2 ? -1 : 1) * 126 * 1024;
+            ok &= C[n] == want && C[N + n] == -want;
+        }
+        check(ok, "gemm_rr_lut extreme values, int16 blocks do not overflow");
+    }
+    {   // invalid inputs are rejected
+        std::vector<int8_t> W(4 * 3, 0);
+        W[0 * 3 + 1] = 1;
+        W[1 * 3 + 1] = -1;  // neighbours k = 0, 1 in column 1
+        check(throws_invalid([&] { fast::pack_rr_weights(W.data(), 4, 3, 3); }), "pack_rr_weights rejects neighbours");
+        std::vector<int8_t> W2(4 * 3, 0);
+        W2[5] = 2;
+        check(throws_invalid([&] { fast::pack_rr_weights(W2.data(), 4, 3, 3); }), "pack_rr_weights rejects 2");
+        std::vector<int8_t> W3(8 * 3, 0);
+        W3[3 * 3] = 1;
+        W3[4 * 3] = 1;  // k = 3 and 4 are in different groups: allowed by the kernel format
+        bool packed = !throws_invalid([&] { fast::pack_rr_weights(W3.data(), 8, 3, 3); });
+        check(packed, "pack_rr_weights allows neighbours across a group boundary");
+        const auto P = fast::pack_rr_weights(W3.data(), 8, 3, 3);
+        std::vector<int8_t> X(8, 0);
+        X[2] = 64;
+        std::vector<int32_t> C(3);
+        check(throws_invalid([&] { fast::gemm_rr_lut(1, X.data(), 8, P, C.data(), 3); }),
+              "gemm_rr_lut rejects activation 64");
+    }
+    {   // DP projection is optimal: brute force over all gap-2 position sets
+        bool ok = true;
+        for (int trial = 0; trial < 200 && ok; ++trial) {
+            const size_t K = 1 + trial % 10, N = 19;  // two 8-column AVX2 blocks and a 3-column scalar tail
+            std::vector<int16_t> L(K * N);
+            std::uniform_int_distribution<int> d(-2000, 2000);
+            for (auto& v : L) v = static_cast<int16_t>(d(rng()));
+            const int thr = trial * 4 % 800;
+            std::vector<int8_t> W(K * N);
+            fast::project_rr(L.data(), K, N, thr, W.data());
+            ok &= no_adjacent_in_columns(W, K, N);
+            for (size_t n = 0; n < N; ++n) {
+                int best = 0, got = 0;
+                for (unsigned mask = 0; mask < (1u << K); ++mask) {
+                    if (mask & (mask >> 1)) continue;
+                    int g = 0;
+                    for (size_t k = 0; k < K; ++k)
+                        if (mask >> k & 1) g += std::max(std::abs(L[k * N + n]) - thr, 0);
+                    best = std::max(best, g);
+                }
+                for (size_t k = 0; k < K; ++k) {
+                    const int8_t w = W[k * N + n];
+                    if (w != 0) {
+                        got += std::max(std::abs(L[k * N + n]) - thr, 0);
+                        ok &= (w > 0) == (L[k * N + n] > 0) && std::abs(L[k * N + n]) > thr;
+                    }
+                }
+                ok &= got == best;
+            }
+        }
+        check(ok, "project_rr (AVX2 and scalar columns) matches brute-force optimum on 200 random cases");
+    }
+    {   // threaded projection (K * N large) equals the one-core result column block by column block
+        const size_t K = 300, N = 130, NB = 9;
+        std::vector<int16_t> L(K * N);
+        std::uniform_int_distribution<int> d(-2000, 2000);
+        for (auto& v : L) v = static_cast<int16_t>(d(rng()));
+        std::vector<int8_t> W(K * N);
+        fast::project_rr(L.data(), K, N, 250, W.data());
+        bool ok = true;
+        for (size_t n0 = 0; n0 < N; n0 += NB) {
+            const size_t nb = std::min(NB, N - n0);
+            std::vector<int16_t> Lb(K * nb);
+            std::vector<int8_t> Wb(K * nb);
+            for (size_t k = 0; k < K; ++k)
+                for (size_t j = 0; j < nb; ++j) Lb[k * nb + j] = L[k * N + n0 + j];
+            fast::project_rr(Lb.data(), K, nb, 250, Wb.data());
+            for (size_t k = 0; k < K; ++k)
+                for (size_t j = 0; j < nb; ++j) ok &= Wb[k * nb + j] == W[k * N + n0 + j];
+        }
+        check(ok, "project_rr threaded matches one-core column blocks, K = 300, N = 130");
+    }
+    for (size_t K : {size_t{1}, size_t{30}, size_t{31}, size_t{32}, size_t{62}, size_t{100}}) {
+        const size_t N = 9;
+        const auto W = random_rr(K, N, 200);
+        const auto words = fast::pack_naf31(W.data(), K, N, N);
+        std::vector<int8_t> back(K * N, 9);
+        fast::unpack_naf31(words.data(), K, N, back.data(), N);
+        check(back == W && words.size() == (K + 30) / 31 * N, "NAF31 pack round trip, K = " + std::to_string(K));
+    }
+    {
+        std::vector<int8_t> W(2 * 1, 1);
+        check(throws_invalid([&] { fast::pack_naf31(W.data(), 2, 1, 1); }), "pack_naf31 rejects adjacent nonzeros");
+    }
+    {   // the densest 31-weight window (alternating +-1) still fits in int32
+        std::vector<int8_t> W(31, 0);
+        for (size_t k = 0; k < 31; k += 2) W[k] = 1;
+        const auto words = fast::pack_naf31(W.data(), 31, 1, 1);
+        std::vector<int8_t> back(31);
+        fast::unpack_naf31(words.data(), 31, 1, back.data(), 1);
+        check(back == W && words[0] == 1431655765, "NAF31 densest window 0x55555555");
+    }
+    // {64, 70, 130} has enough nonzero rows for the threaded path
+    const Shape oshapes[] = {{1, 1, 1}, {5, 15, 3}, {32, 16, 4}, {33, 17, 70}, {7, 40, 9}, {64, 10, 128}, {64, 70, 130}};
+    for (const Shape& s : oshapes) {  // here M is B (rows of X and P), N columns of P, K columns of X
+        const size_t B = s.M, N = s.N, K = s.K;
+        std::vector<int8_t> X(B * K), P(B * N);
+        fill_int(X.data(), X.size(), -128, 127);
+        fill_int(P.data(), P.size(), -8, 8);
+        for (size_t b = 0; b < B; b += 3) std::fill(P.begin() + b * N, P.begin() + (b + 1) * N, 0);  // zero rows
+        std::vector<int32_t> C(K * N, 3);
+        fast::gemm_pow2_outer(B, K, N, X.data(), K, P.data(), N, C.data(), N);
+        std::vector<int32_t> want(K * N, 0);
+        for (size_t b = 0; b < B; ++b)
+            for (size_t k = 0; k < K; ++k)
+                for (size_t n = 0; n < N; ++n) {
+                    const int c = P[b * N + n];
+                    const int32_t v = c == 0 ? 0 : (c > 0 ? (1 << (c - 1)) : -(1 << (-c - 1)));
+                    want[k * N + n] += X[b * K + k] * v;
+                }
+        std::string where;
+        check(equal_int(C.data(), want, &where),
+              "gemm_pow2_outer B=" + std::to_string(B) + " K=" + std::to_string(K) + " N=" + std::to_string(N) + " " + where);
     }
 }
 
@@ -620,6 +841,7 @@ int main(int argc, char** argv) {
     test_partition_work();
     test_staircase();
     test_ternary();
+    test_rr_lut();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

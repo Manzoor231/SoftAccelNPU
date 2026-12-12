@@ -19,6 +19,8 @@ Sanitizer build: add `-DSOFTACCEL_SANITIZE=ON` (use a separate build dir). CI ru
 - Integer kernels rely on int32 wrapping modulo 2^32 for exactness: do the adds through `uint32_t`, never signed overflow. See `docs/math_review.md`.
 - Strassen and block-sparse paths are opt-in. Do not make them default without a measured win on the target CPU.
 - Do not add code paths that skip or fake computation for speed. Zero-skipping must produce the same results as the dense path and be covered by the differential tests.
+- The multiplication-free trainer (`src/ops/mf_train.cpp`) must stay bit-identical to `tools/multfree/mf2_train.py`: change both together and run `tools/multfree/check_cpp_matches.py` (CI does). `gemm_rr_lut` needs activations in [-63, 63] (int8 tables); it throws otherwise.
+- Tune training settings on a validation split (`export_dataset.py --val N`), never on the test files.
 
 ## Workflow
 

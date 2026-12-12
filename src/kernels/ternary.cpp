@@ -30,12 +30,23 @@ constexpr size_t MR = 6;
 constexpr size_t NR = 32;   // two vectors of 16 int16
 constexpr size_t KB = 255;  // int16 accumulation block, see the bound above
 
-void pack_b(size_t K, size_t N, const int8_t* W, size_t ldw, size_t q, int16_t* dst) {
+// trans == false: W is K x N row-major. trans == true: W is N x K row-major
+// (the product is then X * W^T), so callers need no transposed copy.
+void pack_b(size_t K, size_t N, const int8_t* W, size_t ldw, size_t q, int16_t* dst, bool trans) {
     const size_t n0 = q * NR, nr = std::min(NR, N - n0);
-    for (size_t k = 0; k < K; ++k) {
-        size_t j = 0;
-        for (; j < nr; ++j) dst[k * NR + j] = W[k * ldw + n0 + j];
-        for (; j < NR; ++j) dst[k * NR + j] = 0;
+    if (!trans) {
+        for (size_t k = 0; k < K; ++k) {
+            size_t j = 0;
+            for (; j < nr; ++j) dst[k * NR + j] = W[k * ldw + n0 + j];
+            for (; j < NR; ++j) dst[k * NR + j] = 0;
+        }
+        return;
+    }
+    for (size_t k = 0; k < K; ++k)
+        for (size_t j = nr; j < NR; ++j) dst[k * NR + j] = 0;
+    for (size_t j = 0; j < nr; ++j) {
+        const int8_t* row = W + (n0 + j) * ldw;
+        for (size_t k = 0; k < K; ++k) dst[k * NR + j] = row[k];
     }
 }
 
@@ -78,15 +89,18 @@ const std::array<std::array<int8_t, 5>, 243>& base3_table() {
 
 }  // namespace
 
-void gemm_ternary(size_t M, size_t N, size_t K, const int8_t* X, size_t ldx, const int8_t* W, size_t ldw,
-                  int32_t* C, size_t ldc) {
+namespace {
+
+void gemm_ternary_impl(size_t M, size_t N, size_t K, const int8_t* X, size_t ldx, const int8_t* W, size_t ldw,
+                       int32_t* C, size_t ldc, bool trans) {
     for (size_t i = 0; i < M; ++i) std::fill(C + i * ldc, C + i * ldc + N, 0);
     if (M == 0 || N == 0 || K == 0) return;
     const size_t panels = (N + NR - 1) / NR, mpanels = (M + MR - 1) / MR;
     std::vector<int16_t> Bp(panels * NR * K);
-    ThreadPool& pool = get_thread_pool();
-    pool.parallel_for(0, panels, [&](size_t q0, size_t q1) {
-        for (size_t q = q0; q < q1; ++q) pack_b(K, N, W, ldw, q, Bp.data() + q * NR * K);
+    // Below about 2M multiply-adds one core finishes before the pool wakes.
+    const bool threaded = M * N * K >= (size_t{1} << 21);
+    parallel_for_if(threaded, panels, [&](size_t q0, size_t q1) {
+        for (size_t q = q0; q < q1; ++q) pack_b(K, N, W, ldw, q, Bp.data() + q * NR * K, trans);
     });
     auto run = [&](size_t p0, size_t p1, size_t q0, size_t q1) {
         std::vector<int16_t> Ap(MR * KB);
@@ -102,10 +116,24 @@ void gemm_ternary(size_t M, size_t N, size_t K, const int8_t* X, size_t ldx, con
             }
         }
     };
-    if (mpanels >= pool.num_threads())
-        pool.parallel_for(0, mpanels, [&](size_t p0, size_t p1) { run(p0, p1, 0, panels); });
+    if (!threaded)
+        run(0, mpanels, 0, panels);
+    else if (mpanels >= get_thread_pool().num_threads())
+        get_thread_pool().parallel_for(0, mpanels, [&](size_t p0, size_t p1) { run(p0, p1, 0, panels); });
     else
-        pool.parallel_for(0, panels, [&](size_t q0, size_t q1) { run(0, mpanels, q0, q1); });
+        get_thread_pool().parallel_for(0, panels, [&](size_t q0, size_t q1) { run(0, mpanels, q0, q1); });
+}
+
+}  // namespace
+
+void gemm_ternary(size_t M, size_t N, size_t K, const int8_t* X, size_t ldx, const int8_t* W, size_t ldw,
+                  int32_t* C, size_t ldc) {
+    gemm_ternary_impl(M, N, K, X, ldx, W, ldw, C, ldc, false);
+}
+
+void gemm_ternary_bt(size_t M, size_t N, size_t K, const int8_t* X, size_t ldx, const int8_t* Wt, size_t ldwt,
+                     int32_t* C, size_t ldc) {
+    gemm_ternary_impl(M, N, K, X, ldx, Wt, ldwt, C, ldc, true);
 }
 
 std::vector<uint8_t> pack_ternary_base3(const int8_t* w, size_t count) {

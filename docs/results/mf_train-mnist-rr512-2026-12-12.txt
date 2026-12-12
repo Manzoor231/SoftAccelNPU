@@ -1,0 +1,8 @@
+mf_train: MLP 784-512-512-10, 10 epochs, batch 32, 3 seeds, train 60000, test 10000, 4 threads, step halved every 3 epochs
+  rr          seed 1  test 0.9541  train 61.50 s  epoch 6037.2 ms  (weights 11632, forward 9732, backward 28212, update 11711 ms)
+  rr          seed 2  test 0.9544  train 67.71 s  epoch 6746.9 ms  (weights 13201, forward 10748, backward 30575, update 13003 ms)
+  rr          seed 3  test 0.9398  train 70.35 s  epoch 7084.8 ms  (weights 13455, forward 10945, backward 32518, update 13236 ms)
+
+| mode        | test accuracy (mean, range)   | epoch time (median of seeds) | state per weight |
+|-------------|-------------------------------|------------------------------|------------------|
+| rr          | 0.9494 (0.940 - 0.954)        |     6746.9 ms                |  4 bytes         |
