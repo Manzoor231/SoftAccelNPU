@@ -4,6 +4,7 @@
 // Usage: measured_bench [runs]   (default 5)
 
 #include "softaccelnpu/ops.h"
+#include "softaccelnpu/thread_pool.h"
 #include "softaccelnpu/tensor.h"
 
 #include <algorithm>
@@ -45,6 +46,21 @@ void report(const char* name, size_t M, size_t N, size_t K, const Stats& s, doub
                 ops / s.hi / unit, ops / s.lo / unit, s.median * 1e3);
 }
 
+
+// Sustained load first, so the CPU leaves its idle clock before timing
+// starts. On the shared cloud VM the same kernel still flips between two
+// speeds (about 9 ms and 16 ms for INT8 1024^3) from one process to the
+// next, so compare paths inside one run (docs/benchmark_checklist.md, item 8).
+void warm_up_cpu(double seconds = 1.5) {
+    const auto t0 = std::chrono::steady_clock::now();
+    while (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < seconds) {
+        get_thread_pool().parallel_for(0, get_thread_pool().num_threads(), [](size_t, size_t) {
+            volatile double x = 1.0;
+            for (int i = 0; i < 1000000; ++i) x = x * 1.0000001;
+        });
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -55,6 +71,7 @@ int main(int argc, char** argv) {
     std::printf("| %-26s | %-14s | %-13s | %-15s | %-11s |\n", "Kernel", "M x N x K", "Throughput", "Range", "Median time");
     std::printf("|----------------------------|----------------|---------------|-----------------|-------------|\n");
 
+    warm_up_cpu();
     bool ok = true;
 
     // FP32 tiled AVX2 GEMM
@@ -101,8 +118,8 @@ int main(int argc, char** argv) {
         report("INT8 gemm_int8 (AVX2)", n, n, n, s, 1e9, "GOPS  ");
     }
 
-    // INT4 path (quantize + INT4 GEMM + dequantize), smaller K because the
-    // INT4 kernel is not vectorized yet.
+    // INT4 path (quantize + INT4 GEMM + dequantize). K stays 256 so the
+    // numbers compare with earlier runs.
     {
         const size_t k4 = 256;
         Tensor A(n, k4), B(k4, n), C(n, n);
@@ -122,7 +139,7 @@ int main(int argc, char** argv) {
             return true;
         };
         auto s = run_timed(runs, [] {}, [&] { GemmOps::gemm_extreme(A, B, C); }, verify, &ok);
-        report("INT4 gemm_extreme (scalar)", n, n, k4, s, 1e9, "GOPS  ");
+        report("INT4 gemm_extreme", n, n, k4, s, 1e9, "GOPS  ");
     }
 
     std::printf("\nOutput check: %s\n", ok ? "all runs matched the reference" : "MISMATCH, numbers above are invalid");

@@ -24,6 +24,6 @@ Result of running the audit prompt from [Layton Gott's post](https://x.com/Layto
 2. Item 9: clang-tidy in CI.
 3. Item 8, then 7: remove hard-coded claims, separate models from kernels.
 4. Item 10: property tests, then formal verification of the thread pool.
-5. Performance (after the above): INT8 with `maddubs`/`madd`, a vectorized INT4 kernel, tail handling in the FP32 micro-kernel, each through the pstack hillclimb playbook and `docs/benchmark_checklist.md`.
+5. Performance: done on 2026-12-11 (packed FP32 with vector tails, `vpmaddwd` INT8, INT4 via INT8). See `docs/math_review.md`. Next: T-MAC style lookup kernel, Strassen with fused packing.
 
 Rerun the audit prompt after large changes.

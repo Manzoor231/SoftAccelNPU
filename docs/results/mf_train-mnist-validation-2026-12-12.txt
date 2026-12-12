@@ -1,0 +1,51 @@
+# MNIST step-schedule choice on a validation split (never the test set)
+# python3 tools/multfree/export_dataset.py --out build/data --mnist mnist.npz --val 10000
+# train: first 50,000 MNIST training images; validation: last 10,000 training images
+# build/bin/mf_train --train build/data/mnistval_train.bin --test build/data/mnistval_test.bin --hidden 256,256 --epochs 10 --seeds 1 --halve-every H
+# (the 'test' column below is validation accuracy; H=5 was stopped after the rr run because H=3 was already better)
+
+## --halve-every 0
+mf_train: MLP 784-256-256-10, 10 epochs, batch 32, 1 seeds, train 50000, test 10000, 4 threads
+  rr          seed 1  test 0.9539  train 29.70 s  epoch 2950.2 ms  (weights 6123, forward 5134, backward 12396, update 5919 ms)
+  ternary     seed 1  test 0.9587  train 35.14 s  epoch 3526.5 ms  (weights 5789, forward 10773, backward 12883, update 5579 ms)
+  fp32-hinge  seed 1  test 0.9700  train 56.36 s  epoch 5757.9 ms
+  fp32-adam   seed 1  test 0.9788  train 49.69 s  epoch 5115.0 ms
+
+| mode        | test accuracy (mean, range)   | epoch time (median of seeds) | state per weight |
+|-------------|-------------------------------|------------------------------|------------------|
+| rr          | 0.9539 (0.954 - 0.954)        |     2950.2 ms                |  4 bytes         |
+| ternary     | 0.9587 (0.959 - 0.959)        |     3526.5 ms                |  4 bytes         |
+| fp32-hinge  | 0.9700 (0.970 - 0.970)        |     5757.9 ms                |  8 bytes         |
+| fp32-adam   | 0.9788 (0.979 - 0.979)        |     5115.0 ms                | 12 bytes         |
+
+## --halve-every 2
+mf_train: MLP 784-256-256-10, 10 epochs, batch 32, 1 seeds, train 50000, test 10000, 4 threads, step halved every 2 epochs
+  rr          seed 1  test 0.9612  train 30.95 s  epoch 3108.3 ms  (weights 6691, forward 5183, backward 12738, update 6194 ms)
+  ternary     seed 1  test 0.9624  train 31.48 s  epoch 3342.0 ms  (weights 5029, forward 9708, backward 11560, update 5087 ms)
+  fp32-hinge  seed 1  test 0.9805  train 53.11 s  epoch 5400.6 ms
+  fp32-adam   seed 1  test 0.9823  train 51.11 s  epoch 5213.3 ms
+
+| mode        | test accuracy (mean, range)   | epoch time (median of seeds) | state per weight |
+|-------------|-------------------------------|------------------------------|------------------|
+| rr          | 0.9612 (0.961 - 0.961)        |     3108.3 ms                |  4 bytes         |
+| ternary     | 0.9624 (0.962 - 0.962)        |     3342.0 ms                |  4 bytes         |
+| fp32-hinge  | 0.9805 (0.981 - 0.981)        |     5400.6 ms                |  8 bytes         |
+| fp32-adam   | 0.9823 (0.982 - 0.982)        |     5213.3 ms                | 12 bytes         |
+
+## --halve-every 3
+mf_train: MLP 784-256-256-10, 10 epochs, batch 32, 1 seeds, train 50000, test 10000, 4 threads, step halved every 3 epochs
+  rr          seed 1  test 0.9622  train 29.98 s  epoch 2969.7 ms  (weights 6405, forward 5086, backward 12349, update 6016 ms)
+  ternary     seed 1  test 0.9613  train 34.56 s  epoch 3517.3 ms  (weights 5473, forward 10734, backward 12710, update 5541 ms)
+  fp32-hinge  seed 1  test 0.9807  train 52.47 s  epoch 5419.1 ms
+  fp32-adam   seed 1  test 0.9825  train 48.00 s  epoch 4936.9 ms
+
+| mode        | test accuracy (mean, range)   | epoch time (median of seeds) | state per weight |
+|-------------|-------------------------------|------------------------------|------------------|
+| rr          | 0.9622 (0.962 - 0.962)        |     2969.7 ms                |  4 bytes         |
+| ternary     | 0.9613 (0.961 - 0.961)        |     3517.3 ms                |  4 bytes         |
+| fp32-hinge  | 0.9807 (0.981 - 0.981)        |     5419.1 ms                |  8 bytes         |
+| fp32-adam   | 0.9825 (0.983 - 0.983)        |     4936.9 ms                | 12 bytes         |
+
+## --halve-every 5
+mf_train: MLP 784-256-256-10, 10 epochs, batch 32, 1 seeds, train 50000, test 10000, 4 threads, step halved every 5 epochs
+  rr          seed 1  test 0.9594  train 27.74 s  epoch 2819.3 ms  (weights 6337, forward 4317, backward 11620, update 5346 ms)

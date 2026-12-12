@@ -15,6 +15,15 @@ set(CORE_SOURCES
     ops/gemm_tiled.cpp
     ops/packing.cpp
     ops/sparsity_checker.cpp
+    ops/strassen.cpp
+    ops/expander.cpp
+    ops/mf_train.cpp
+    ops/float_train.cpp
+    kernels/fast_sgemm.cpp
+    kernels/fast_igemm.cpp
+    kernels/int4_decode.cpp
+    kernels/ternary.cpp
+    kernels/rr_lut.cpp
 )
 
 # 1. Static library for internal C++ examples
