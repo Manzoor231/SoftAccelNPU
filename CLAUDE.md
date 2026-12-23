@@ -24,10 +24,6 @@ Sanitizer build: add `-DSOFTACCEL_SANITIZE=ON` (use a separate build dir). CI ru
 
 ## Workflow
 
-pstack is enabled for this project in `.claude/settings.json` (trust the marketplace when prompted).
-
-- Non-trivial task: `/pstack:poteto-mode <task>`.
-- Performance work: the poteto-mode hillclimb or perf playbook, with `/pstack:benchmark-checklist` before any number is reported.
-- Before opening a PR: `/pstack:interrogate` or `/code-review` on the diff.
-- Repeated agent mistakes: `/pstack:correct` turns them into checks.
+- Before opening a PR: run the build and check steps above, and review the diff.
+- Repeated agent mistakes: turn them into a test or CI check.
 - Proving behavior: the project skill `verify-softaccelnpu`.

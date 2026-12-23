@@ -1,123 +1,96 @@
-⚡ SoftAccelNPU
-Software-Defined 4D-V Neural Processing Engine
+# SoftAccelNPU
 
-SoftAccelNPU is a high-performance, open-source AI acceleration engine that brings NPU-class inference performance to standard x86 CPUs.
-It introduces the proprietary 4D-V Software-Defined Cache Technology, optimized and benchmarked on AMD Ryzen™ 5 3600.
+A C++17 matrix multiplication (GEMM) library for x86 CPUs, written to explore how NPU-style software works: tiling, AVX2 kernels, INT8/INT4 quantization, and a DirectML-style command list API. It runs on an ordinary CPU and does not use or need NPU hardware.
 
-<p align="left"> <a href="https://opensource.org/licenses/MIT"> <img src="https://img.shields.io/badge/License-MIT-yellow.svg" /> </a> <a href="docs/benchmarks.md"> <img src="https://img.shields.io/badge/Precision-INT4%20%7C%20INT8%20%7C%20FP32-blue" /> </a> <a href="docs/architecture.md"> <img src="https://img.shields.io/badge/Technology-4D--V%20Cache-blueviolet" /> </a> </p>
-💎 The 4D-V Breakthrough
+[![C/C++ CI](https://github.com/Manzoor231/SoftAccelNPU/actions/workflows/c-cpp.yml/badge.svg)](https://github.com/Manzoor231/SoftAccelNPU/actions/workflows/c-cpp.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-SoftAccelNPU debuts the 4D-V Cache, a novel software-defined execution model that applies value-pattern awareness to eliminate redundant compute paths at runtime.
+## Performance
 
-Performance figures in this README are measured, with outputs checked against a reference. Earlier headline figures (294.09 GFLOPS, 8.22 TOPS, 111.45 TOPS) came from a simulated benchmark mode that has been removed; see [docs/benchmarks.md](docs/benchmarks.md).
+Measured on an AMD Ryzen 5 3600 (12 threads, Windows 11, GCC 15.2) with `measured_bench`, which spot-checks the output of every timed run against a reference. Medians from six sessions of 7 runs, on a PC in normal use.
 
-🚀 Interactive NPU Profiler (Standalone)
+| Mode | Shape | Old kernels | Now |
+|------|-------|-------------|-----|
+| FP32 | 1024 x 1024 x 1024 | 79 to 87 GFLOPS | 216 to 366 GFLOPS |
+| INT8 (exact) | 1024 x 1024 x 1024 | 57 to 60 GOPS | 258 to 395 GOPS |
+| INT4 (includes quantizing the inputs) | 1024 x 1024 x 256 | 1.5 GOPS | 83 to 127 GOPS |
 
-New in v5.2
+Ranges, other machines and what limits each kernel are in [docs/benchmarks.md](docs/benchmarks.md).
 
-SoftAccelNPU now includes a fully standalone interactive profiler—no terminal, no VS Code, no toolchain friction.
+> Earlier versions of this README quoted 294.09 GFLOPS, 8.22 TOPS and 111.45 TOPS. Those came from a simulated benchmark mode, not from real computation. That mode has been removed.
 
-🧠 Real-time telemetry and throughput metrics
+## What works today
 
-📊 Benchmark selection via UI
+- Packed FP32 GEMM with cache blocking, a 6x16 AVX2/FMA micro-kernel and a thread pool
+- Exact INT8 x INT8 -> INT32 GEMM with AVX2
+- Exact INT4 GEMM, plus a kernel for multiplying one row (one token) by 4-bit weights
+- A DirectML-style command list API in C++, plus a C API and a Python `ctypes` wrapper
+- Tests that compare every kernel with a plain reference, run in CI with sanitizers
 
-⚙️ Zero-configuration startup
+## What is simulated or not built yet
 
-👉 Launch:
-Run run_profiler.bat from the repository root.
+- **"4D-V" value-aware cache:** a simulation (`CacheModel`) of how much memory traffic zero-skipping could save. The default kernels do not skip zeros, and the `sparsity` arguments are ignored. An opt-in block-sparse kernel does skip whole blocks of zeros; see below.
+- **Power and temperature reports:** estimates from fixed constants (`PowerModel`), not sensor readings.
+- **GGUF models:** only the file header is read. Weights are not loaded, so it cannot run a model.
+- **GPU / hybrid execution:** a placeholder. No work is sent to a GPU.
 
-🖥️ Performance Snapshot
+## Build and test
 
-Measured with `build/bin/npu_lab --runs 7` (median of 7 runs, every output checked against a reference) on 2026-12-11. Cloud VM, Intel Xeon @ 2.10 GHz, 4 threads, AVX2 code. The VM is noisy, so treat these as provisional; Ryzen 5 3600 numbers are still to be measured.
+You need an x86-64 CPU with AVX2 and FMA, CMake 3.15+ and a C++17 compiler.
 
-| Mode | Shape | Before (old kernel) | Now |
-|------|-------|---------------------|-----|
-| FP32 GEMM (packed AVX2) | 1024³ | 128 GFLOPS | 205 GFLOPS |
-| FP32, one row (LLM decode) | 1×1024×1024 | 1.1 GFLOPS | 7.5 GFLOPS |
-| INT8 GEMM (vpmaddwd, exact) | 1024³ | 57 GOPS | 197 GOPS |
-| INT4 GEMM (exact) | 1024³ | 1.7 GOPS at 256³ | 112 GOPS |
-| INT4 weights, one token (LLM decode) | 1×4096×4096 | 29.6 ms (FP32: 3.2 ms) | 0.68 ms |
-| INT4 + Ramanujan mask, density 1/8, one token | 1×4096×4096 | | 0.18 ms |
-| Young-diagram (partition) mask, density 1/4, 256 rows | 256×2048×2048 | 19.2 ms dense | 3.85 ms |
-| Ternary weights, no multiplies (vpsignw), 1.6 bits/weight | 256×2048×2048 | 20.0 ms FP32 | 21.9 ms (no speed win; 20x smaller weights) |
-| Rogers-Ramanujan gap weights, table lookup, no multiplies, 256 rows ¹ | 256×2048×2048 | 18.75 ms FP32 | 5.42 ms |
-| Rogers-Ramanujan gap weights, one token ¹ | 1×4096×4096 | 0.66 ms INT4 | 0.40 ms |
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+./build/bin/measured_bench 5
+```
 
-¹ Round 5, `npu_lab --group lut --runs 7` on 2026-12-12, on a different host of the same cloud VM type (Intel Xeon @ 2.80 GHz, 4 threads). Gap weights are ternary weights with no two neighbours nonzero (1 bit of information per weight). They need 6-bit activations and a network trained for them.
+On Windows with MinGW, add `-G "MinGW Makefiles"` to the first command. After building, `run_profiler.bat` opens a menu with the profiler and demos.
 
-Multiplication-free training: the library trains networks natively with no multiply instructions (`build/bin/mf_train`, `include/softaccelnpu/mftrain.h`). Weights are Rogers-Ramanujan gap weights or ternary. Products are table lookups, sign flips, shifts and adds, and the training state is 4 bytes per weight. Test accuracy, mean of 3 seeds, same network and batches:
+## Use it
 
-| Data set | Gap weights, no multiplies | FP32, SGD + hinge | FP32, Adam |
-|---|---:|---:|---:|
-| digits (1,257 training images) | 96.8% | 97.6% | 98.2% |
-| MNIST (60,000 training images) | 96.9% | 98.2% | 98.4% |
+```cpp
+#include "softaccelnpu/ops.h"
+using namespace softaccelnpu;
 
-On MNIST the multiplication-free trainer was 1.1x to 1.3x faster per epoch than this library's FP32 trainer with the same loss, depending on the run. Round 6 scaled activations by their mean instead of their maximum, which cut its accuracy gap there from 2.3 to 1.3 points. Raw output is in [docs/results/](docs/results/), and the math, prior art and failures are in [docs/math_review.md](docs/math_review.md) section 7. The Python study from round 4 is in `tools/multfree/`.
+Tensor A(1024, 1024), B(1024, 1024), C(1024, 1024);
+A.randomize();
+B.randomize();
+C.fill(0.0f);
+GemmOps::gemm_tiled(A, B, C);  // C += A * B
+```
 
-Opt-in experiments (Strassen-Winograd, Ramanujan-graph block sparsity) and the math behind each change: [docs/math_review.md](docs/math_review.md).
+See the [usage guide](docs/usage.md) for the Python wrapper and command lists.
 
-🧪 Browser lab
+## Experiments (opt-in)
 
-Build, then run `python tools/npu_ui/server.py` and open http://127.0.0.1:8765. It runs the correctness tests, the verified benchmark and the multiplication-free trainer on your machine and charts the results. Python standard library only; it downloads nothing and listens on 127.0.0.1. The training card needs data files from `tools/multfree/export_dataset.py`.
+These are research code, not used by the default functions. Times are single-session medians on the Ryzen 5 3600 from `npu_lab`; raw data is in [docs/results/](docs/results/).
 
-🛠️ Architecture Overview
+| Experiment | Shape | FP32 dense | Result |
+|------------|-------|-----------|--------|
+| Block-sparse GEMM, 1/4 of weights kept | 256 x 2048 x 2048 | 9.27 ms | 4.06 ms |
+| Block-sparse GEMM, 1/8 of weights kept | 256 x 2048 x 2048 | 9.27 ms | 1.24 ms |
+| "Gap" weights with table lookup, no multiplies | 256 x 2048 x 2048 | 7.29 ms | 2.61 ms |
+| Ternary weights, no multiplies | 256 x 2048 x 2048 | 7.54 ms | 9.58 ms (slower) |
+| Strassen-Winograd, one level | 2048 x 2048 x 2048 | 51.9 ms | 77.8 ms (slower) |
 
-SoftAccelNPU combines a DirectML-style frontend API with low-level AVX2 SIMD execution, forming a vertically optimized software NPU stack.
+The sparse, gap and ternary versions only help a model that was trained for them. The dense time differs between rows because each group is timed separately.
 
-Core Layers:
+The library also has a small trainer that uses no multiply instructions (`mf_train`). In cloud VM tests, not repeated on the Ryzen, it reached 96.9% on MNIST against 98.4% for FP32 with Adam (mean of 3 seeds). The method, prior art and failed ideas are in [docs/math_review.md](docs/math_review.md).
 
-Frontend
+### Browser lab
 
-C++ API
+Build, then run `python tools/npu_ui/server.py` and open http://127.0.0.1:8765 to run the tests and benchmarks with charts. It uses only the Python standard library, downloads nothing and listens only on your own computer. The training card needs data files made by `tools/multfree/export_dataset.py`.
 
-Python bridge (scripts/pysoftaccel.py)
+## Repository guide
 
-Scheduler
+| Path | Contents |
+|------|----------|
+| `include/softaccelnpu/` | Public C and C++ headers |
+| `src/kernels/`, `src/ops/` | SIMD kernels and the tiling scheduler |
+| `tests/` | Kernel tests against a reference |
+| `examples/` | Benchmarks, demos and the profiler |
+| `tools/` | Browser lab and research scripts |
+| `docs/` | [Architecture](docs/architecture.md), [benchmarks](docs/benchmarks.md), [project structure](docs/project_structure.md) |
 
-Hierarchical tiling & dispatch engine
-
-(src/ops/gemm_tiled.cpp)
-
-Execution Engine
-
-4D-V value-aware cache
-
-Hand-optimized SIMD kernels
-
-(src/kernels/)
-
-📂 Repository Guide
-Path	Description
-include/softaccelnpu/	Public C/C++ headers
-docs/	Architecture deep-dives and project structure
-examples/	Standalone profiler and validation tests
-
-Key documentation:
-
-📐 Architecture
-
-🧱 Project Structure
-
-📦 One-Click Startup
-
-No IDE Required
-
-Ensure the build/ directory is ready
-→ See Usage Guide
-
-Double-click run_profiler.bat
-
-Select benchmarks and inspect live telemetry
-
-🌍 Vision
-
-SoftAccelNPU is designed as a research-grade, production-capable software NPU, enabling:
-
-CPU-only AI acceleration
-
-Edge and low-power inference
-
-Experimental AI runtime research
-
-<p align="center"> <em>Created for the Open-Source Community.</em><br/> <strong>© 2026 · Manzoor Strange</strong> </p>
-
+MIT licensed. Created by Manzoor Strange.

@@ -2,7 +2,7 @@
 
 Goal: a software NPU on a desktop CPU with no NPU hardware. This review checks the math in each kernel, fixes root causes, and tests ideas from Ramanujan's work and from fast matrix multiplication. An idea stays only if the differential tests prove it correct and `npu_lab` shows it faster. Negative results are listed too.
 
-All numbers come from `build/bin/npu_lab`, which checks every timed run against a reference. They were measured on a shared 4-vCPU cloud VM (Intel Xeon @ 2.10 GHz, AVX2 code only) and are provisional. That VM changes speed between processes (see item 8 of [benchmark_checklist.md](benchmark_checklist.md)), so compare rows from the same run. Raw data: [results/cloud-xeon-4vcpu-2026-12-11.json](results/cloud-xeon-4vcpu-2026-12-11.json). Round 5 ran on a different host of the same kind (Intel Xeon @ 2.80 GHz, see section 7). The Ryzen 5 3600 has not been measured yet.
+All numbers come from `build/bin/npu_lab`, which checks every timed run against a reference. They were measured on a shared 4-vCPU cloud VM (Intel Xeon @ 2.10 GHz, AVX2 code only) and are provisional. That VM changes speed between processes (see item 8 of [benchmark_checklist.md](benchmark_checklist.md)), so compare rows from the same run. Raw data: [results/cloud-xeon-4vcpu-2026-12-11.json](results/cloud-xeon-4vcpu-2026-12-11.json). Round 5 ran on a different host of the same kind (Intel Xeon @ 2.80 GHz, see section 7). Ryzen 5 3600 results were added on 2026-12-24 in [benchmarks.md](benchmarks.md) and [results/ryzen-5-3600-2026-12-24.json](results/ryzen-5-3600-2026-12-24.json); this document still quotes the VM.
 
 ## Results at a glance
 
@@ -415,7 +415,7 @@ Each cell gives the mean test accuracy over the seeds and, in brackets, the medi
 - **Evaluation batch.** Accuracy is measured with the whole test set as one batch, so activation shifts come from the maximum over the set; the Python reference does the same. A deployed model would fix one shift per layer from training data.
 - **Activation range.** The lookup kernel needs |x| <= 63. The trainer's 6-bit activations guarantee it, and the kernel throws if it is broken.
 - **Where the time goes.** The weight gradient (`gemm_pow2_outer`, about 12 GMAC/s) is now the largest part of a training step. A layout that keeps 8 pre-shifted copies of the activations would turn it into pure row additions.
-- **Which machine.** Everything ran on the cloud VM. The Ryzen 5 3600 has not been measured.
+- **Which machine.** Everything ran on the cloud VM. The kernels were later timed on a Ryzen 5 3600 (see [benchmarks.md](benchmarks.md)); training was not.
 
 ## 8. Round 6: closing the MNIST gap
 
@@ -463,7 +463,6 @@ The gap to FP32 with the same loss fell from 2.3 to 1.3 points. In this run RR w
 
 ## 9. Open items
 
-- Re-run `npu_lab` and `measured_bench` on the Ryzen 5 3600 and replace the provisional numbers.
 - Strassen with additions fused into packing.
 - A lookup kernel for INT4 weights (RR gap weights have one since round 5).
 - A fused INT8 decode kernel (INT8 weights at one token still go through the GEMM packing path: 8.3 ms).

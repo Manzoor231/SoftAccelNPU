@@ -1,6 +1,6 @@
 # 🤗 Hugging Face Integration Guide for SoftAccelNPU
 
-This guide explains how to download a real AI model from Hugging Face and use it with the SoftAccelNPU v6.0 engine.
+This guide explains how to download a GGUF model file from Hugging Face and read its header with SoftAccelNPU.
 
 ---
 
@@ -38,19 +38,10 @@ cd build
 
 ---
 
-## What Happens During the Test?
+## What happens during the test?
 
-When you run the command above, SoftAccelNPU performs these production steps:
+1. **Header check**: It reads the GGUF version and the number of tensors and metadata entries from your file.
+2. **Placeholder layers**: It does not read layer names, sizes or weights yet. It uses three placeholder 4096 x 4096 layers instead.
+3. **Timing demo**: It runs FP32 multiplications at that size with random weights and prints a modelled energy estimate.
 
-1. **GGUF Header Parsing**: The engine reads the binary file to find how many layers the model has.
-2. **Layer Dispatch**: It identifies the first 3 layers and prepares them for the virtual NPU.
-3. **ECO-Mode Benchmark**: It runs a performance test on those layers using **4D-V Gating** and **Kernel Fusion** to show you the energy efficiency (`pJ/Token`).
-
----
-
-## Why use GGUF?
-
-By using GGUF, we ensure that SoftAccelNPU is not just a "toy" simulator, but a production-grade engine that can theoretically handle the weights of any modern LLM found on Hugging Face.
-
-> [!TIP]
-> Use a **Q4_K_M** or **Q4_0** quantization file. These are optimized for the exactly the kind of INT4 sparsity that our software NPU leverages for max performance!
+So this is a demo of the header reader and the GEMM kernels. It does not run your model. You need to pass a model file: without one, the program currently crashes.

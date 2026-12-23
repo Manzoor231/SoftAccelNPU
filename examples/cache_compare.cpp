@@ -23,7 +23,7 @@ void run_workload(int num_accesses, float sparsity_ratio) {
 
 int main() {
     std::cout << "================================================================" << std::endl;
-    std::cout << "   SoftAccelNPU: 3D vs 4D-V Cache Comparison" << std::endl;
+    std::cout << "   SoftAccelNPU: 3D vs 4D-V Cache Simulation" << std::endl;
     std::cout << "================================================================" << std::endl;
 
     int num_ops = 1000000;
@@ -62,9 +62,9 @@ int main() {
     std::cout << "\n----------------------------------------------------------------" << std::endl;
     std::cout << "   CONCLUSION" << std::endl;
     std::cout << "----------------------------------------------------------------" << std::endl;
-    std::cout << "The 4D-V Cache reduces memory traffic by " << (1.0 - bw_4d/bw_3d)*100.0 << "%" << std::endl;
-    std::cout << "Effectively doubling available bandwidth for this workload." << std::endl;
-    std::cout << "This confirms the 'Value Reuse' advantage over standard 3D caches." << std::endl;
+    std::cout << "In this simulation, 4D-V compression cuts memory traffic by " << (1.0 - bw_4d/bw_3d)*100.0 << "%" << std::endl;
+    std::cout << "This is a model with random accesses. No compute kernel skips zeros," << std::endl;
+    std::cout << "so it does not make any real workload faster." << std::endl;
 
     return 0;
 }

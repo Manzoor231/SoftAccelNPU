@@ -64,7 +64,7 @@ Always run the verification suite after any code modification:
 
 ### 🤖 How to integrate with LLM Engines (GGML/llama.cpp)
 
-If you are building an LLM runtime and want to replace standard CPU GEMM with **4D-V Acceleration**:
+If you are building an LLM runtime and want to replace standard CPU GEMM with SoftAccelNPU:
 
 1. **Intercept the MatMul**: Find the `ggml_compute_forward_mul_mat` or equivalent function in your engine.
 2. **Cast to SoftAccelNPU**:
@@ -76,12 +76,11 @@ If you are building an LLM runtime and want to replace standard CPU GEMM with **
         softaccelnpu::Tensor tB(cols, k, (void*)B);
         softaccelnpu::Tensor tC(rows, k, (void*)C);
         
-        // Unleash the 4D-V Cache
         softaccelnpu::GemmOps::gemm_tiled(tA, tB, tC);
     }
     ```
 
-3. **Benchmark the Delta**: You should see the generation speed (tokens/sec) increase as the SoftAccelNPU skips zero-weights that standard CPU libraries like OpenBLAS might still compute.
+3. **Measure it**: Compare tokens/sec before and after on your own machine. SoftAccelNPU does not skip zero weights, and mature libraries such as OpenBLAS may well be faster.
 
 ### 🐍 Connecting to Python (AI Research)
 
@@ -93,9 +92,8 @@ from scripts.pysoftaccel import SoftAccelNPU
 # Connect to the backend
 npu = SoftAccelNPU()
 
-# Run an 'Extreme' mode operation (INT4 + 50% Sparsity)
-# This simulates the performance profile of a high-end LLM accelerator
-npu.execute_gemm(A, B, C, sparsity=0.5)
+# Run the INT4 path: quantize, multiply, dequantize (approximate; quantizes both inputs on every call)
+npu.execute_gemm(A, B, C)
 ```
 
 ### DirectML-like Deferred Execution

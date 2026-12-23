@@ -40,15 +40,3 @@ add_library(softaccelnpu_shared SHARED
 target_include_directories(softaccelnpu_shared PUBLIC ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(softaccelnpu_shared PUBLIC Threads::Threads)
 set_target_properties(softaccelnpu_shared PROPERTIES OUTPUT_NAME "softaccelnpu_v5_3")
-
-# Zero-Conflict Build System: Force clear locking processes before linking
-if(WIN32)
-    add_custom_command(TARGET softaccelnpu_shared PRE_LINK
-        COMMAND taskkill /F /IM python.exe /T 2>NUL || (exit 0)
-        COMMAND taskkill /F /IM npu_profiler.exe /T 2>NUL || (exit 0)
-        COMMAND taskkill /F /IM verify_accuracy.exe /T 2>NUL || (exit 0)
-        COMMAND taskkill /F /IM demo_gemm.exe /T 2>NUL || (exit 0)
-        COMMAND ${CMAKE_COMMAND} -E sleep 1
-        COMMENT "Zero-Conflict: Evicting blocking processes from memory..."
-    )
-endif()
