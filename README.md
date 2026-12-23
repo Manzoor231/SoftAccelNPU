@@ -1,99 +1,75 @@
-⚡ SoftAccelNPU
-Software-Defined 4D-V Neural Processing Engine
+# SoftAccelNPU
 
-SoftAccelNPU is a high-performance, open-source AI acceleration engine that brings NPU-class inference performance to standard x86 CPUs.
-It introduces the proprietary 4D-V Software-Defined Cache Technology, optimized and benchmarked on AMD Ryzen™ 5 3600.
+A C++17 matrix multiplication (GEMM) library for x86 CPUs, written to explore how NPU-style software works: tiling, AVX2 kernels, INT8/INT4 quantization, and a DirectML-style command list API. It runs on an ordinary CPU and does not use or need NPU hardware.
 
-<p align="left"> <a href="https://opensource.org/licenses/MIT"> <img src="https://img.shields.io/badge/License-MIT-yellow.svg" /> </a> <a href="docs/benchmarks.md"> <img src="https://img.shields.io/badge/Precision-INT4%20%7C%20INT8%20%7C%20FP32-blue" /> </a> <a href="docs/architecture.md"> <img src="https://img.shields.io/badge/Technology-4D--V%20Cache-blueviolet" /> </a> </p>
-💎 The 4D-V Breakthrough
+[![C/C++ CI](https://github.com/Manzoor231/SoftAccelNPU/actions/workflows/c-cpp.yml/badge.svg)](https://github.com/Manzoor231/SoftAccelNPU/actions/workflows/c-cpp.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-SoftAccelNPU debuts the 4D-V Cache, a novel software-defined execution model that applies value-pattern awareness to eliminate redundant compute paths at runtime.
+## Performance
 
-Performance figures in this README are measured, with outputs checked against a reference. Earlier headline figures (294.09 GFLOPS, 8.22 TOPS, 111.45 TOPS) came from a simulated benchmark mode that has been removed; see [docs/benchmarks.md](docs/benchmarks.md).
+Measured on an AMD Ryzen 5 3600 (12 threads, Windows 11, GCC 15.2) with `measured_bench`, which spot-checks the output of every timed run against a reference.
 
-🚀 Interactive NPU Profiler (Standalone)
+| Mode | Shape | Median throughput |
+|------|-------|-------------------|
+| FP32 (tiled, AVX2) | 1024 x 1024 x 1024 | 82 to 87 GFLOPS |
+| INT8 (AVX2) | 1024 x 1024 x 1024 | 57 to 59 GOPS |
+| INT4 (quantize + scalar kernel) | 1024 x 1024 x 256 | 1.46 GOPS |
 
-New in v5.2
+Ranges, other machines and what limits each kernel are in [docs/benchmarks.md](docs/benchmarks.md).
 
-SoftAccelNPU now includes a fully standalone interactive profiler—no terminal, no VS Code, no toolchain friction.
+> Earlier versions of this README quoted 294.09 GFLOPS, 8.22 TOPS and 111.45 TOPS. Those came from a simulated benchmark mode, not from real computation. That mode has been removed.
 
-🧠 Real-time telemetry and throughput metrics
+## What works today
 
-📊 Benchmark selection via UI
+- FP32 GEMM with cache blocking, a 6x16 AVX2/FMA micro-kernel and a thread pool
+- Exact INT8 x INT8 -> INT32 GEMM with AVX2
+- INT4 packing and GEMM. This one is correct but slow, because it has no SIMD yet
+- A DirectML-style command list API in C++, plus a C API and a Python `ctypes` wrapper
+- Tests that compare every kernel with a plain reference, run in CI with sanitizers
 
-⚙️ Zero-configuration startup
+## What is simulated or not built yet
 
-👉 Launch:
-Run run_profiler.bat from the repository root.
+- **"4D-V" value-aware cache:** a simulation (`CacheModel`) of how much memory traffic zero-skipping could save. No compute kernel skips zeros, so it does not make anything faster. The `sparsity` arguments are ignored for the same reason.
+- **Power and temperature reports:** estimates from fixed constants (`PowerModel`), not sensor readings.
+- **GGUF models:** only the file header is read. Weights are not loaded, so it cannot run a model.
+- **GPU / hybrid execution:** a placeholder. No work is sent to a GPU.
 
-🖥️ Performance Snapshot
+## Build and test
 
-Measured with `build/bin/measured_bench` (median of 5 runs, every output verified). Cloud VM, Intel Xeon @ 2.10 GHz, 4 threads; Ryzen 5 3600 numbers still to be re-measured.
+You need an x86-64 CPU with AVX2 and FMA, CMake 3.15+ and a C++17 compiler.
 
-| Mode | Shape | Measured throughput |
-|------|-------|---------------------|
-| FP32 (AVX2 tiled) | 1024³ | 73–120 GFLOPS |
-| INT8 (AVX2) | 1024³ | 33–51 GOPS |
-| INT4 (quantized, scalar kernel) | 1024×1024×256 | 1.4–1.5 GOPS |
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+./build/bin/measured_bench 5
+```
 
-🛠️ Architecture Overview
+On Windows with MinGW, add `-G "MinGW Makefiles"` to the first command. After building, `run_profiler.bat` opens a menu with the profiler and demos.
 
-SoftAccelNPU combines a DirectML-style frontend API with low-level AVX2 SIMD execution, forming a vertically optimized software NPU stack.
+## Use it
 
-Core Layers:
+```cpp
+#include "softaccelnpu/ops.h"
+using namespace softaccelnpu;
 
-Frontend
+Tensor A(1024, 1024), B(1024, 1024), C(1024, 1024);
+A.randomize();
+B.randomize();
+C.fill(0.0f);
+GemmOps::gemm_tiled(A, B, C);  // C += A * B
+```
 
-C++ API
+See the [usage guide](docs/usage.md) for the Python wrapper and command lists.
 
-Python bridge (scripts/pysoftaccel.py)
+## Repository guide
 
-Scheduler
+| Path | Contents |
+|------|----------|
+| `include/softaccelnpu/` | Public C and C++ headers |
+| `src/kernels/`, `src/ops/` | SIMD kernels and the tiling scheduler |
+| `tests/` | Kernel tests against a reference |
+| `examples/` | Benchmarks, demos and the profiler |
+| `docs/` | [Architecture](docs/architecture.md), [benchmarks](docs/benchmarks.md), [project structure](docs/project_structure.md) |
 
-Hierarchical tiling & dispatch engine
-
-(src/ops/gemm_tiled.cpp)
-
-Execution Engine
-
-4D-V value-aware cache
-
-Hand-optimized SIMD kernels
-
-(src/kernels/)
-
-📂 Repository Guide
-Path	Description
-include/softaccelnpu/	Public C/C++ headers
-docs/	Architecture deep-dives and project structure
-examples/	Standalone profiler and validation tests
-
-Key documentation:
-
-📐 Architecture
-
-🧱 Project Structure
-
-📦 One-Click Startup
-
-No IDE Required
-
-Ensure the build/ directory is ready
-→ See Usage Guide
-
-Double-click run_profiler.bat
-
-Select benchmarks and inspect live telemetry
-
-🌍 Vision
-
-SoftAccelNPU is designed as a research-grade, production-capable software NPU, enabling:
-
-CPU-only AI acceleration
-
-Edge and low-power inference
-
-Experimental AI runtime research
-
-<p align="center"> <em>Created for the Open-Source Community.</em><br/> <strong>© 2026 · Manzoor Strange</strong> </p>
-
+MIT licensed. Created by Manzoor Strange.
