@@ -21,7 +21,7 @@ using namespace softaccelnpu;
 
 void print_header() {
     std::cout << "\n================================================================" << std::endl;
-    std::cout << "          💎 SoftAccelNPU: 4D-V Interactive Profiler           " << std::endl;
+    std::cout << "          💎 SoftAccelNPU: Interactive Profiler                " << std::endl;
     std::cout << "================================================================\n" << std::endl;
 }
 

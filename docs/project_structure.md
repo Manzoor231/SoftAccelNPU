@@ -26,7 +26,7 @@ graph LR
 
 *Contains all research papers, architectural deep-dives, and user guides.*
 
-- **[architecture.md](architecture.md)**: Logic flow, tiling theory, and 4D-V cache details.
+- **[architecture.md](architecture.md)**: Logic flow, tiling theory, and the 4D-V cache simulation.
 - **[benchmarks.md](benchmarks.md)**: Validated performance data for Ryzen 5 3600.
 - **[usage.md](usage.md)**: Programmer's guide (C++, Python, DML).
 
@@ -63,7 +63,7 @@ graph LR
 
 #### `src/core/` (Simulation & Bridge)
 
-- **[power_model.cpp](../src/core/power_model.cpp)**: Energy/Thermal physics calculations.
+- **[power_model.cpp](../src/core/power_model.cpp)**: Modelled energy and temperature estimates.
 - **[c_api.cpp](../src/core/c_api.cpp)**: The bridge exported to Python strings.
 
 ### 🐍 `scripts/` (Tooling)

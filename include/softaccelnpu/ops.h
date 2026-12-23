@@ -40,7 +40,7 @@ public:
     /** @brief Exact INT8 x INT8 -> INT32 GEMM (AVX2). */
     static void gemm_int8(const Tensor& A, const Tensor& B, Tensor& C);
 
-    /** @brief Hybrid execution distributing work between CPU and (simulated) GPU. */
+    /** @brief Placeholder: logs a CPU/GPU split but computes nothing and leaves C unchanged. */
     static void gemm_hybrid(const Tensor& A, const Tensor& B, Tensor& C, float gpu_ratio = 0.0f);
 
     /** @brief Approximate FP32 GEMM computed in INT4 (per-tensor symmetric quantization). */

@@ -1,17 +1,16 @@
-# 💎 SoftAccelNPU: 4D-V Software-Defined Architecture
+# SoftAccelNPU architecture
 
-SoftAccelNPU represents a breakthrough in **Virtual Silicon Simulation**. It introduces the **4D-V Cache**, a proprietary software-defined technology that enables mid-range x86 hardware (AMD Ryzen 5 3600) to reach NPU-class performance through value-aware logic.
+SoftAccelNPU is a CPU GEMM library with a simulated "value-aware" cache model beside it. The kernels do real work; the cache and power models only produce estimates.
 
-## 1. The 4D-V Technology: "Value-Aware Gating"
+## 1. The "4D-V" idea (simulated)
 
-In traditional computing, memory is a "Value-Blind" pipe—moving $0$ takes as much energy and time as moving $\pi$. SoftAccelNPU changes this with **4D-V (4th Dimension: Value)**.
+A normal cache moves a zero at the same cost as any other value. "4D-V" (4th dimension: value) is the idea of detecting zeros and skipping the work they cause.
 
 ### How it Works
 
-Our software-defined driver analyzes the bit-patterns of incoming tensors. When a recurring pattern (like Zero-Sparsity) is detected, the 4D-V engine **gates** the compute logic.
+Today this exists only as a simulation. `CacheModel` counts simulated accesses and estimates how many bytes zero compression could save. No compute kernel skips zeros, so there is no speedup to report (see [benchmarks.md](benchmarks.md)).
 
-- **Measured Mode**: Raw throughput on dense data (The "Truth" of the hardware).
-- **Effective Mode**: Planned. Zero-skipping is not yet implemented in the compute kernels, so no effective-mode speedup is reported (see benchmarks.md).
+The diagram shows the intended design, not current behaviour:
 
 ```mermaid
 graph LR
@@ -19,7 +18,7 @@ graph LR
         D[Data Pipe] --> ALU[Compute Unit]
     end
 
-    subgraph "4D-V Software-Defined NPU"
+    subgraph "4D-V design (not implemented in kernels)"
         VD[Virtual Data] --> VM[Value Monitor]
         VM -- Skip --> VOUT[Virtual Output]
         VM -- Compute --> VALU[SIMD FMA Unit]
@@ -47,15 +46,4 @@ SoftAccelNPU adheres to the strict industry definition of Floating Point Operati
 $$FLOPS = 2 \times M \times N \times K$$
 *(The factor of 2 accounts for the Fused Multiply-Add operation).*
 
-Through this rigorous accounting, we verify that our results are not just simulations, but **numerically identical** to high-end hardware like NVIDIA Tensor Cores or Intel AMX.
-
-## 4. Software-Defined Virtualization Advantage
-
-The 4D-V architecture proves that **optimized software can act as new hardware**. By implementing these gates in C++ intrinsics, we provide:
-
-1. **Instant Updates**: Improve your "silicon" performance by downloading a new DLL.
-2. **Deterministic Research**: Every pJ of energy is accounted for in the `PowerModel`.
-3. **Portability**: Run "NPU-only" workloads on any desktop PC.
-
----
-*Proprietary Engineering by the SoftAccel Research Group (2026).*
+The kernels are compared with a plain reference in `tests/test_kernels.cpp`. INT8 and INT4 results must match exactly; FP32 must match within rounding error.

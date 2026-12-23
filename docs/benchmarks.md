@@ -14,7 +14,19 @@ Before quoting a number, follow the checklist in [benchmark_checklist.md](benchm
 
 ## Results
 
-Measured on 2026-12-11 in a shared cloud VM (Intel Xeon @ 2.10 GHz, 4 hardware threads). The VM is noisy, so the table gives the range across two sessions of 5 runs each. Numbers on an AMD Ryzen 5 3600 have not been re-measured yet; run the command above on that machine and add a row.
+### AMD Ryzen 5 3600
+
+Measured on 2026-12-24 on a desktop PC (12 hardware threads, Windows 11, GCC 15.2, Release build). Two sessions of 7 runs each; the PC was in normal use, not idle.
+
+| Kernel | Shape (M x N x K) | Median throughput | Range across runs |
+|--------|-------------------|-------------------|-------------------|
+| FP32 `gemm_tiled` (AVX2 6x16 micro-kernel) | 1024 x 1024 x 1024 | 82 to 87 GFLOPS | 43 to 92 GFLOPS |
+| INT8 `gemm_int8` (AVX2) | 1024 x 1024 x 1024 | 57 to 59 GOPS | 48 to 61 GOPS |
+| INT4 `gemm_extreme` (quantize + scalar INT4 GEMM) | 1024 x 1024 x 256 | 1.46 GOPS | 1.38 to 1.49 GOPS |
+
+### Cloud VM
+
+Measured on 2026-12-11 in a shared cloud VM (Intel Xeon @ 2.10 GHz, 4 hardware threads). The VM is noisy, so the table gives the range across two sessions of 5 runs each.
 
 | Kernel | Shape (M x N x K) | Median throughput | Range across runs |
 |--------|-------------------|-------------------|-------------------|

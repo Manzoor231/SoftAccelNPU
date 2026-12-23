@@ -45,7 +45,7 @@ int main(int argc, char* argv[]) {
     std::cout << "\n[Settings] Switching to ECO Mode (Energy Efficiency Priority)" << std::endl;
     PowerModel::set_energy_mode(PowerModel::EnergyMode::ECO);
 
-    std::cout << "\n[Engine] Benchmarking Model Layers (4D-V Enabled)..." << std::endl;
+    std::cout << "\n[Engine] Running FP32 GEMMs on 3 placeholder layers (random weights)..." << std::endl;
     
     // Simulate processing the first few layers found in GGUF
     for(int i=0; i<3; ++i) {

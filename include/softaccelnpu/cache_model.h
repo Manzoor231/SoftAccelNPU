@@ -80,7 +80,7 @@ public:
         double sparsity = (s.total_values > 0) ? (double)s.value_zeros / s.total_values * 100.0 : 0.0;
         double compression_ratio = (s.memory_bytes_compressed > 0) ? (double)s.memory_bytes_raw / s.memory_bytes_compressed : 1.0;
 
-        std::cout << "\n[4D-V Cache Report]" << std::endl;
+        std::cout << "\n[4D-V Cache Report (simulated)]" << std::endl;
         std::cout << "  Dim 1-3 (Hierarchy): L1 Hit Rate: " 
                   << (s.l1_accesses > 0 ? (double)s.l1_hits/s.l1_accesses * 100.0 : 0) << "%" << std::endl;
         std::cout << "  Dim 4 (Value/Sparsity):" << std::endl;

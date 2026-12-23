@@ -79,7 +79,7 @@ void PowerModel::print_power_report() {
     double active_watts = stats.current_watts - IDLE_POWER_W;
     
     std::cout << "\n----------------------------------------------------------------" << std::endl;
-    std::cout << "   SoftAccelNPU v6.0: 4D-V Production Power Telemetry" << std::endl;
+    std::cout << "   SoftAccelNPU: Modelled power estimate (not measured)" << std::endl;
     std::cout << "----------------------------------------------------------------" << std::endl;
     std::cout << "System State:      " << (current_mode_ == EnergyMode::ECO ? "ECO (Efficient)" : "PERFORMANCE") << std::endl;
     std::cout << "Base System Idle:  " << std::fixed << std::setprecision(2) << IDLE_POWER_W << " Watts" << std::endl;

@@ -10,7 +10,7 @@ taskkill /F /IM verify_accuracy.exe /FI "STATUS eq RUNNING" >nul 2>&1
 :menu
 cls
 echo ================================================================
-echo           SoftAccelNPU: 4D-V Management Console
+echo           SoftAccelNPU: Management Console
 echo ================================================================
 echo  1. Run Interactive Profiler (C++)
 echo  2. Run LLM 5B Simulator (Python)
