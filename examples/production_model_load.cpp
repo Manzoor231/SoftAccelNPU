@@ -56,7 +56,6 @@ int main(int argc, char* argv[]) {
         A.randomize(); B.randomize(); C.fill(0.0f);
         
         // Use software-defined acceleration with Kernel Fusion enabled
-        GemmOps::set_benchmark_mode(true);
         GemmOps::gemm_tiled(A, B, C, nullptr, true);
     }
 

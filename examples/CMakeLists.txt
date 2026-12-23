@@ -53,3 +53,6 @@ if(WIN32)
         COMMENT "Zero-Conflict: Clearing model loader locks..."
     )
 endif()
+
+add_executable(measured_bench measured_bench.cpp)
+target_link_libraries(measured_bench PRIVATE softaccelnpu_core)

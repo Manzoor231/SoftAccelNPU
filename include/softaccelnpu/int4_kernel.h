@@ -1,3 +1,4 @@
+#pragma once
 #include "softaccelnpu/types.h"
 #include "softaccelnpu/kernels.h"
 #include <immintrin.h>

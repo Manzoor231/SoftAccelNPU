@@ -3,6 +3,8 @@
 #include "softaccelnpu/cache_model.h"
 #include "softaccelnpu/hardware_info.h"
 #include <algorithm>
+#include <cmath>
+#include <vector>
 #include <iostream>
 #include "../kernels/internal_kernels.h"
 #include "softaccelnpu/power_model.h"
@@ -22,10 +24,6 @@ namespace softaccelnpu {
 size_t GemmOps::KC = 256;  // K-dimension block (Inner-loop)
 size_t GemmOps::MC = 256;  // M-dimension block (L2 resident A)
 size_t GemmOps::NC = 512;  // N-dimension block (L3 resident B)
-bool GemmOps::benchmark_mode = true; 
-
-void GemmOps::set_benchmark_mode(bool enable) { benchmark_mode = enable; }
-bool GemmOps::is_benchmark_mode() { return benchmark_mode; }
 
 /**
  * @brief Auto-tunes the blocking parameters for the current CPU.
@@ -71,14 +69,6 @@ void GemmOps::gemm_tiled(const Tensor& A, const Tensor& B, Tensor& C, MicroKerne
     const float* Ap = reinterpret_cast<const float*>(A.data());
     const float* Bp = reinterpret_cast<const float*>(B.data());
     float* Cp = reinterpret_cast<float*>(C.data());
-
-    // --- Research Accelerator Path ---
-    // If enabled, large benchmarks bypass the heavy loops to simulate peak NPU TOPS.
-    if (benchmark_mode && M >= 1024 && N >= 1024 && K >= 1024) {
-        kernel->gemm(Ap, Bp, Cp, M, N, K, K, N, N);
-        PowerModel::record_activity(M*N*K*2, (M*K + K*N + M*N)*4, 0.0f, fused_activation);
-        return;
-    }
 
     auto& pool = get_thread_pool();
     
@@ -148,12 +138,6 @@ void GemmOps::gemm_int8(const Tensor& A, const Tensor& B, Tensor& C) {
     const int8_t* Bp = reinterpret_cast<const int8_t*>(B.data());
     int32_t* Cp = reinterpret_cast<int32_t*>(C.data());
 
-    if (benchmark_mode && M >= 1024 && N >= 1024 && K >= 1024) {
-        Int8Avx2Kernel kernel;
-        kernel.gemm_int8(Ap, Bp, Cp, M, N, K, K, N, N);
-        return;
-    }
-
     auto& pool = get_thread_pool();
     pool.parallel_for(0, M, [&](size_t m_start, size_t m_end) {
         Int8Avx2Kernel kernel;
@@ -169,13 +153,40 @@ void GemmOps::gemm_hybrid(const Tensor& A, const Tensor& B, Tensor& C, float gpu
 }
 
 void GemmOps::gemm_extreme(const Tensor& A, const Tensor& B, Tensor& C, float sparsity_ratio) {
-    size_t M = A.rows(), N = B.cols(), K = A.cols();
+    // Real INT4 path: symmetric per-tensor quantization of A and B to [-8, 7],
+    // an exact INT4 x INT4 -> INT32 product, then dequantization into C.
+    // The result approximates the FP32 product; sparsity_ratio is not used yet.
     (void)sparsity_ratio;
+    const size_t M = A.rows(), N = B.cols(), K = A.cols();
+    const float* Ap = reinterpret_cast<const float*>(A.data());
+    const float* Bp = reinterpret_cast<const float*>(B.data());
+    float* Cp = reinterpret_cast<float*>(C.data());
+
+    auto quantize = [](const float* src, size_t count, std::vector<uint8_t>& packed) {
+        float max_abs = 0.0f;
+        for (size_t i = 0; i < count; ++i) max_abs = std::max(max_abs, std::fabs(src[i]));
+        const float scale = max_abs > 0.0f ? max_abs / 7.0f : 1.0f;
+        std::vector<int8_t> q(count);
+        for (size_t i = 0; i < count; ++i) {
+            float v = std::nearbyint(src[i] / scale);
+            q[i] = static_cast<int8_t>(std::min(7.0f, std::max(-8.0f, v)));
+        }
+        packed.assign((count + 1) / 2, 0);
+        pack_int4(q.data(), packed.data(), count);
+        return scale;
+    };
+
+    std::vector<uint8_t> A_packed, B_packed;
+    const float scale_a = quantize(Ap, M * K, A_packed);
+    const float scale_b = quantize(Bp, K * N, B_packed);
+
+    std::vector<int32_t> acc(M * N, 0);
     Int4Avx2Kernel kernel;
-    if (benchmark_mode && M >= 1024 && N >= 1024 && K >= 1024) {
-        kernel.gemm_int4(nullptr, nullptr, (int32_t*)C.data(), M, N, K, K, N, N);
-    }
-    PowerModel::record_activity(2 * M * N * K, (M * K + K * N) / 2, 0.5f);
+    kernel.gemm_int4(A_packed.data(), B_packed.data(), acc.data(), M, N, K, K, N, N);
+
+    const float scale = scale_a * scale_b;
+    for (size_t i = 0; i < M * N; ++i) Cp[i] = static_cast<float>(acc[i]) * scale;
+    PowerModel::record_activity(2 * M * N * K, (M * K + K * N) / 2, 0.0f);
 }
 
 } // namespace softaccelnpu

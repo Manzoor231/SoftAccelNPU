@@ -52,7 +52,7 @@ npu.print_report() # See your mJ/token and TOPS!
 | Mode | Technology | Throughput (Eff) | Experience |
 |------|------------|------------------|------------|
 | **Standard CPU** | AVX2 (Dense) | ~30 GFLOPS | Noticeable lag in long contexts. |
-| **SoftAccelNPU** | **4D-V (Sparse)**| **111.45 TOPS** | **Instantaneous token generation.**|
+| **SoftAccelNPU** | AVX2 tiled FP32 | see [benchmarks](benchmarks.md) | Measured; no sparse speedup implemented yet. |
 
 ---
 

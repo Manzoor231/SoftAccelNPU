@@ -9,7 +9,7 @@ It introduces the proprietary 4D-V Software-Defined Cache Technology, optimized 
 
 SoftAccelNPU debuts the 4D-V Cache, a novel software-defined execution model that applies value-pattern awareness to eliminate redundant compute paths at runtime.
 
-On a mid-range Ryzen 5 3600, the engine reaches an effective 111.45 TOPS, rivaling integrated mobile NPUs such as those found in Apple Silicon—without dedicated AI hardware.
+Performance figures in this README are measured, with outputs checked against a reference. Earlier headline figures (294.09 GFLOPS, 8.22 TOPS, 111.45 TOPS) came from a simulated benchmark mode that has been removed; see [docs/benchmarks.md](docs/benchmarks.md).
 
 🚀 Interactive NPU Profiler (Standalone)
 
@@ -28,12 +28,14 @@ Run run_profiler.bat from the repository root.
 
 🖥️ Performance Snapshot
 
-Target Platform: AMD Ryzen™ 5 3600
+Measured with `build/bin/measured_bench` (median of 5 runs, every output verified). Cloud VM, Intel Xeon @ 2.10 GHz, 4 threads; Ryzen 5 3600 numbers still to be re-measured.
 
-Mode	Throughput	Capability
-FP32	294.09 GFLOPS	High-precision scientific & research workloads
-INT8	8.22 TOPS	Mobile-class quantized inference
-4D-V INT4	111.45 TOPS (Effective)	Large-Language-Model acceleration (LLaMA-2 class)
+| Mode | Shape | Measured throughput |
+|------|-------|---------------------|
+| FP32 (AVX2 tiled) | 1024³ | 73–120 GFLOPS |
+| INT8 (AVX2) | 1024³ | 33–51 GOPS |
+| INT4 (quantized, scalar kernel) | 1024×1024×256 | 1.4–1.5 GOPS |
+
 🛠️ Architecture Overview
 
 SoftAccelNPU combines a DirectML-style frontend API with low-level AVX2 SIMD execution, forming a vertically optimized software NPU stack.

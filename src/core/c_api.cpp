@@ -95,8 +95,4 @@ double npu_get_compression_ratio() {
     return s.memory_bytes_compressed > 0 ? (double)s.memory_bytes_raw / s.memory_bytes_compressed : 1.0;
 }
 
-void npu_set_benchmark_mode(bool enable) {
-    GemmOps::set_benchmark_mode(enable);
-}
-
 }
