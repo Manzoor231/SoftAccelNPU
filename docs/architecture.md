@@ -8,7 +8,7 @@ A normal cache moves a zero at the same cost as any other value. "4D-V" (4th dim
 
 ### How it Works
 
-Today this exists only as a simulation. `CacheModel` counts simulated accesses and estimates how many bytes zero compression could save. No compute kernel skips zeros, so there is no speedup to report (see [benchmarks.md](benchmarks.md)).
+Today this exists only as a simulation. `CacheModel` counts simulated accesses and estimates how many bytes zero compression could save. The default kernels do not skip zeros. Opt-in block-sparse kernels skip whole blocks, separately from this cache model (see [benchmarks.md](benchmarks.md)).
 
 The diagram shows the intended design, not current behaviour:
 

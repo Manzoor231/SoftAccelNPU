@@ -20,7 +20,7 @@ def run_llm_simulation():
     
     print(f"\n[Config] Parameters: one feed-forward layer of a 5B-7B class model")
     print(f"[Config] Layer Dim: {M} x {K} x {N}")
-    print(f"[Config] Technology: INT4 path (quantize + scalar kernel)")
+    print(f"[Config] Technology: INT4 path (quantizes the weights on every call)")
 
     # Allocate Tensors
     A = npu.create_tensor(M, K)

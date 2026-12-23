@@ -1,6 +1,6 @@
 # SoftAccelNPU: Measured Benchmarks
 
-Every number in this file comes from `measured_bench`, which checks each run's output against a reference before its time counts. Earlier versions of this page quoted 294.09 GFLOPS (FP32), 8.22 TOPS (INT8) and 111.45 TOPS (INT4). Those figures came from a "benchmark mode" that skipped the computation or waited a fixed time, so they were not measurements. That mode has been removed.
+Every number in this file comes from `measured_bench` or `npu_lab`, which check each run's output against a reference before its time counts. Earlier versions of this page quoted 294.09 GFLOPS (FP32), 8.22 TOPS (INT8) and 111.45 TOPS (INT4). Those figures came from a "benchmark mode" that skipped the computation or waited a fixed time, so they were not measurements. That mode has been removed.
 
 ## How to reproduce
 
@@ -16,28 +16,33 @@ Before quoting a number, follow the checklist in [benchmark_checklist.md](benchm
 
 ### AMD Ryzen 5 3600
 
-Measured on 2026-12-24 on a desktop PC (12 hardware threads, Windows 11, GCC 15.2, Release build). Two sessions of 7 runs each; the PC was in normal use, not idle.
+Measured on 2026-12-24 with `measured_bench 7` on a desktop PC (12 hardware threads, Windows 11, GCC 15.2, Release build). The PC was in normal use, not idle. "Now" is six sessions; "old kernels" is five sessions of the code before the packed kernels.
 
-| Kernel | Shape (M x N x K) | Median throughput | Range across runs |
-|--------|-------------------|-------------------|-------------------|
-| FP32 `gemm_tiled` (AVX2 6x16 micro-kernel) | 1024 x 1024 x 1024 | 82 to 87 GFLOPS | 43 to 92 GFLOPS |
-| INT8 `gemm_int8` (AVX2) | 1024 x 1024 x 1024 | 57 to 59 GOPS | 48 to 61 GOPS |
-| INT4 `gemm_extreme` (quantize + scalar INT4 GEMM) | 1024 x 1024 x 256 | 1.46 GOPS | 1.38 to 1.49 GOPS |
+| Kernel | Shape (M x N x K) | Old kernels, median | Now, median | Now, range across runs |
+|--------|-------------------|---------------------|-------------|------------------------|
+| FP32 `gemm_tiled` | 1024 x 1024 x 1024 | 79 to 87 GFLOPS | 216 to 366 GFLOPS | 85 to 390 GFLOPS |
+| INT8 `gemm_int8` | 1024 x 1024 x 1024 | 57 to 60 GOPS | 258 to 395 GOPS | 244 to 407 GOPS |
+| INT4 `gemm_extreme` (includes quantizing) | 1024 x 1024 x 256 | 1.46 to 1.47 GOPS | 83 to 127 GOPS | 71 to 132 GOPS |
+
+Every `npu_lab` path, one session of 7 runs: [results/ryzen-5-3600-2026-12-24.json](results/ryzen-5-3600-2026-12-24.json).
+
+The 1 x 4096 x 4096 INT4 case uses 8 MB of weights, which fit in this CPU's cache. A full model does not fit, so its speed is limited by memory bandwidth instead. Do not turn that row into a tokens-per-second figure.
 
 ### Cloud VM
 
-Measured on 2026-12-11 in a shared cloud VM (Intel Xeon @ 2.10 GHz, 4 hardware threads). The VM is noisy, so the table gives the range across two sessions of 5 runs each.
+See [math_review.md](math_review.md) for the cloud VM table (2026-12-11, provisional) and [results/](results/) for its raw data.
 
-| Kernel | Shape (M x N x K) | Median throughput | Range across runs |
-|--------|-------------------|-------------------|-------------------|
-| FP32 `gemm_tiled` (AVX2 6x16 micro-kernel) | 1024 x 1024 x 1024 | 73 to 120 GFLOPS | 56 to 128 GFLOPS |
-| INT8 `gemm_int8` (AVX2) | 1024 x 1024 x 1024 | 33 to 51 GOPS | 31 to 52 GOPS |
-| INT4 `gemm_extreme` (quantize + scalar INT4 GEMM) | 1024 x 1024 x 256 | 1.4 to 1.5 GOPS | 1.3 to 1.6 GOPS |
+### Run every path yourself
+
+```bash
+./build/bin/npu_lab --runs 7          # every path, old and new, side by side
+./build/bin/measured_bench 5          # the three public GemmOps entry points
+```
 
 ## What limits each kernel
 
-- **FP32:** the 6x16 FMA micro-kernel handles full tiles; partial tiles fall back to scalar loops. The theoretical AVX2 FMA peak of this VM is roughly 32 FLOP per cycle per core.
-- **INT8:** widens to 32-bit and multiplies with `_mm256_mullo_epi32`, which is slow. A `_mm256_maddubs_epi16` / `_mm256_madd_epi16` kernel is the obvious next step.
-- **INT4:** the kernel unpacks nibbles one at a time with no SIMD, and the timing includes quantizing both inputs. It exists for correctness today, not speed.
-
-Zero-skipping ("4D-V") is not implemented in any compute kernel, so there is no measured sparse speedup to report.
+- **FP32:** packed 6x16 FMA kernel on every tile. Peak is 32 FLOP per cycle per core (two FMA ports, 8 lanes).
+- **FP32 one row:** memory bandwidth; each weight is read once for 2 FLOP.
+- **INT8:** `vpmaddwd`, 16 multiply-adds per instruction. `vpmaddubsw` (32) overflows int16 for the full int8 range; AVX-VNNI CPUs could use `vpdpbusd`.
+- **INT4:** unpacks to int8 once, then the INT8 kernel. A table-lookup kernel (T-MAC) is the next step.
+- **Sparsity:** the default kernels do not skip zeros. The opt-in block-sparse kernels skip whole blocks, and need a model trained with that pattern.

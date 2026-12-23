@@ -2,3 +2,8 @@ add_executable(test_kernels test_kernels.cpp)
 target_link_libraries(test_kernels PRIVATE softaccelnpu_core)
 add_test(NAME kernels_vs_reference COMMAND test_kernels)
 set_tests_properties(kernels_vs_reference PROPERTIES TIMEOUT 300)
+
+add_executable(test_shared_exit test_shared_exit.cpp)
+target_link_libraries(test_shared_exit PRIVATE softaccelnpu_shared)
+add_test(NAME shared_library_exits COMMAND test_shared_exit)
+set_tests_properties(shared_library_exits PROPERTIES TIMEOUT 20)

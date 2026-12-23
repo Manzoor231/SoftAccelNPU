@@ -8,6 +8,7 @@
 #include <iostream>
 #include "../kernels/internal_kernels.h"
 #include "softaccelnpu/power_model.h"
+#include "softaccelnpu/fastgemm.h"
 
 /**
  * @file gemm_tiled.cpp
@@ -54,60 +55,35 @@ void GemmOps::tune_tiling() {
  * 4. Dispatch to specialized MicroKernels for register-level compute.
  */
 void GemmOps::gemm_tiled(const Tensor& A, const Tensor& B, Tensor& C, MicroKernel* kernel, bool fused_activation) {
-    if (!kernel) {
-        kernel = create_best_kernel();
-    }
-    if (!kernel) {
-        std::cerr << "[GemmOps] FATAL: create_best_kernel failed!" << std::endl;
-        std::terminate();
-    }
-
+    (void)fused_activation;
     const size_t M = A.rows();
     const size_t N = B.cols();
     const size_t K = A.cols();
-
     const float* Ap = reinterpret_cast<const float*>(A.data());
     const float* Bp = reinterpret_cast<const float*>(B.data());
     float* Cp = reinterpret_cast<float*>(C.data());
 
+    // Default path: packed AVX2 GEMM, C += A * B. Every tile, tails included,
+    // runs the vector kernel (src/kernels/fast_sgemm.cpp).
+    if (!kernel || kernel == create_best_kernel()) {
+        fast::sgemm(M, N, K, Ap, K, Bp, N, Cp, N, /*accumulate=*/true);
+        return;
+    }
+
+    // A caller-supplied kernel: run it tile by tile, C += A * B.
     auto& pool = get_thread_pool();
-    
-    // --- Multilevel Loop Nest ---
     pool.parallel_for(0, M, [&](size_t m_start, size_t m_end) {
         for (size_t k = 0; k < K; k += KC) {
-            size_t kb = std::min(K - k, KC);
-            
-            for (size_t n = 0; n < N; n += NC) {
-                size_t nb = std::min(N - n, NC);
-                
-                // Micro-tiling: Each block is processed in units of MR x NR
-                for (size_t m_curr = m_start; m_curr < m_end; m_curr += MR) {
-                    size_t mr = std::min(m_end - m_curr, MR);
-                    
-                    for (size_t n_curr = n; n_curr < n + nb; n_curr += NR) {
-                        size_t nr = std::min(n + nb - n_curr, NR);
-                        
-                        // Simulation Update: Record L1-hit-bound activity
-                        CacheModel::record_access((mr*kb + kb*nr)*4, true, false); 
-                        PowerModel::record_activity(mr*kb*nr*2, (mr*kb + kb*nr + mr*nr)*4, 0.0f, fused_activation);
-                        
-                        kernel->gemm(
-                            &Ap[m_curr * K + k], 
-                            &Bp[k * N + n_curr], 
-                            &Cp[m_curr * N + n_curr],
-                            mr, nr, kb,
-                            K, N, N
-                        );
-                    }
+            const size_t kb = std::min(K - k, KC);
+            for (size_t n = 0; n < N; n += NR) {
+                const size_t nr = std::min(N - n, NR);
+                for (size_t m = m_start; m < m_end; m += MR) {
+                    const size_t mr = std::min(m_end - m, MR);
+                    kernel->gemm(&Ap[m * K + k], &Bp[k * N + n], &Cp[m * N + n], mr, nr, kb, K, N, N);
                 }
-                // Record simulated cache-line eviction stats
-                CacheModel::record_access(64, false, false); 
             }
         }
     });
-
-    // Cleanup managed kernel if it was dynamically created
-    // Note: For high-performance, create_best_kernel should return a static singleton.
 }
 
 /** 
@@ -133,16 +109,10 @@ void GemmOps::gemm_ref_scalar(const Tensor& A, const Tensor& B, Tensor& C) {
 
 // ... gemm_int8, gemm_hybrid, gemm_extreme remain for specialized research ...
 void GemmOps::gemm_int8(const Tensor& A, const Tensor& B, Tensor& C) {
-    size_t M = A.rows(), N = B.cols(), K = A.cols();
-    const int8_t* Ap = reinterpret_cast<const int8_t*>(A.data());
-    const int8_t* Bp = reinterpret_cast<const int8_t*>(B.data());
-    int32_t* Cp = reinterpret_cast<int32_t*>(C.data());
-
-    auto& pool = get_thread_pool();
-    pool.parallel_for(0, M, [&](size_t m_start, size_t m_end) {
-        Int8Avx2Kernel kernel;
-        kernel.gemm_int8(&Ap[m_start * K], Bp, &Cp[m_start * N], m_end - m_start, N, K, K, N, N);
-    });
+    const size_t M = A.rows(), N = B.cols(), K = A.cols();
+    fast::igemm_s8(M, N, K, reinterpret_cast<const int8_t*>(A.data()), K,
+                   reinterpret_cast<const int8_t*>(B.data()), N,
+                   reinterpret_cast<int32_t*>(C.data()), N, /*accumulate=*/false);
 }
 
 void GemmOps::gemm_hybrid(const Tensor& A, const Tensor& B, Tensor& C, float gpu_ratio) {
@@ -180,13 +150,11 @@ void GemmOps::gemm_extreme(const Tensor& A, const Tensor& B, Tensor& C, float sp
     const float scale_a = quantize(Ap, M * K, A_packed);
     const float scale_b = quantize(Bp, K * N, B_packed);
 
-    std::vector<int32_t> acc(M * N, 0);
-    Int4Avx2Kernel kernel;
-    kernel.gemm_int4(A_packed.data(), B_packed.data(), acc.data(), M, N, K, K, N, N);
+    std::vector<int32_t> acc(M * N);
+    fast::igemm_s4(M, N, K, A_packed.data(), B_packed.data(), acc.data(), /*accumulate=*/false);
 
     const float scale = scale_a * scale_b;
     for (size_t i = 0; i < M * N; ++i) Cp[i] = static_cast<float>(acc[i]) * scale;
-    PowerModel::record_activity(2 * M * N * K, (M * K + K * N) / 2, 0.0f);
 }
 
 } // namespace softaccelnpu

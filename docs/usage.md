@@ -92,7 +92,7 @@ from scripts.pysoftaccel import SoftAccelNPU
 # Connect to the backend
 npu = SoftAccelNPU()
 
-# Run the INT4 path: quantize, multiply, dequantize (approximate, currently slow)
+# Run the INT4 path: quantize, multiply, dequantize (approximate; quantizes both inputs on every call)
 npu.execute_gemm(A, B, C)
 ```
 

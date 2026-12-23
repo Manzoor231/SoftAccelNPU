@@ -99,8 +99,12 @@ void ThreadPool::parallel_for(size_t start, size_t end, std::function<void(size_
 
 // Global instance
 ThreadPool& get_thread_pool() {
-    static ThreadPool pool(0); // Auto-detect
-    return pool;
+    // Never destroyed on purpose. Joining the workers from a static destructor
+    // deadlocks on Windows when the pool lives in a DLL: the loader lock is held
+    // while the DLL unloads, so the workers cannot finish exiting. The operating
+    // system reclaims the threads when the process ends.
+    static ThreadPool* const pool = new ThreadPool(0); // Auto-detect
+    return *pool;
 }
 
 } // namespace softaccelnpu

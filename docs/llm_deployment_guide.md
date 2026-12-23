@@ -4,7 +4,7 @@ SoftAccelNPU cannot run a full language model yet. It has no tokenizer, attentio
 
 ## No sparse speedup
 
-An earlier version of this guide promised a 3x to 5x speedup from skipping zeros ("4D-V"). That was wrong: no compute kernel skips zeros, and the `sparsity` argument is ignored. Measured numbers are in [benchmarks.md](benchmarks.md).
+An earlier version of this guide promised a 3x to 5x speedup from skipping zeros ("4D-V"). That was wrong: the default kernels do not skip zeros, and the `sparsity` argument is ignored. The opt-in block-sparse kernels need a model trained for them. Measured numbers are in [benchmarks.md](benchmarks.md).
 
 ## Time an LLM-sized layer
 
@@ -20,6 +20,6 @@ From Python, after building the shared library (`cmake --build build --target so
 python scripts/llm_5b_tester.py
 ```
 
-Both use the INT4 path, which is scalar today and therefore slow. The FP32 path (`GemmOps::gemm_tiled`) is currently much faster.
+Both use `gemm_extreme`, which quantizes all the weights again on every call, so they are slow for one token. `fast::gemm_s8s4` in `fastgemm.h` packs the weights once and is the better kernel for this shape; `npu_lab --group decode` times it.
 
 For running real models on a CPU, use a complete runtime such as llama.cpp.

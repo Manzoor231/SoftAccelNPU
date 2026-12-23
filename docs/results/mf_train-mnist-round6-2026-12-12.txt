@@ -1,0 +1,20 @@
+mf_train: MLP 784-256-256-10, 10 epochs, batch 32, 3 seeds, train 60000, test 10000, 4 threads, step halved every 3 epochs
+  rr          seed 1  test 0.9686  train 27.39 s  epoch 2770.6 ms  (weights 6660, forward 5096, backward 10224, update 5279 ms)
+  rr          seed 2  test 0.9694  train 29.07 s  epoch 2995.6 ms  (weights 6884, forward 5304, backward 10945, update 5834 ms)
+  rr          seed 3  test 0.9695  train 28.76 s  epoch 2843.2 ms  (weights 6758, forward 5291, backward 10843, update 5765 ms)
+  ternary     seed 1  test 0.9635  train 28.37 s  epoch 2835.9 ms  (weights 3470, forward 10809, backward 9342, update 4641 ms)
+  ternary     seed 2  test 0.9722  train 32.76 s  epoch 3431.2 ms  (weights 4045, forward 12261, backward 11041, update 5305 ms)
+  ternary     seed 3  test 0.9683  train 34.21 s  epoch 3419.4 ms  (weights 4259, forward 12779, backward 11557, update 5499 ms)
+  fp32-hinge  seed 1  test 0.9808  train 33.73 s  epoch 3432.6 ms
+  fp32-hinge  seed 2  test 0.9825  train 31.34 s  epoch 3225.5 ms
+  fp32-hinge  seed 3  test 0.9832  train 32.06 s  epoch 3222.5 ms
+  fp32-adam   seed 1  test 0.9842  train 35.02 s  epoch 3476.7 ms
+  fp32-adam   seed 2  test 0.9841  train 36.62 s  epoch 3694.5 ms
+  fp32-adam   seed 3  test 0.9845  train 33.45 s  epoch 3349.9 ms
+
+| mode        | test accuracy (mean, range)   | epoch time (median of seeds) | state per weight |
+|-------------|-------------------------------|------------------------------|------------------|
+| rr          | 0.9692 (0.969 - 0.970)        |     2843.2 ms                |  4 bytes         |
+| ternary     | 0.9680 (0.964 - 0.972)        |     3419.4 ms                |  4 bytes         |
+| fp32-hinge  | 0.9822 (0.981 - 0.983)        |     3225.5 ms                |  8 bytes         |
+| fp32-adam   | 0.9843 (0.984 - 0.985)        |     3476.7 ms                | 12 bytes         |

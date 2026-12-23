@@ -1,0 +1,33 @@
+# Round 6 choices on validation splits only (never the test files). RR unless noted, 1 seed.
+# MNIST: build/data/mnistval_{train,test}.bin (first 50,000 / last 10,000 training images)
+# build/bin/mf_train --train build/data/mnistval_train.bin --test build/data/mnistval_test.bin \
+#     --hidden 256,256 --modes rr --epochs 10 --seeds 1 --halve-every 3 [--set ...]
+# The "test" printed by mf_train in these runs is validation accuracy.
+
+setting                                   validation
+round 5 setting (max scaling)             0.9622   (mf_train-mnist-validation-2026-12-12.txt)
+mean_shift=2                              0.9554
+mean_shift=3                              0.9647
+mean_shift=4                              0.9695
+mean_shift=5                              0.9678
+mean_shift=4 gbits=5                      0.8873
+mean_shift=4 gbits=6                      0.9284
+mean_shift=4 + mean-scaled gradients 3/4/5  0.9694 / 0.9694 / 0.9694   (dropped: no effect)
+mean_shift=4 20 epochs, halve every 6     0.9705
+mean_shift=4 ubits=9                      0.9705   <- chosen
+  + lr_shift=3 / lr_shift=5               0.9688 / 0.9579
+  + thr=256 / thr=1024                    0.9711 / 0.9668
+  + mom_shift=5                           0.9700
+  + two-digit weight gradients            0.9711   (dropped: 25% slower, gain within noise)
+ternary, mean_shift=4                     0.9668   (round 5 setting: 0.9613)
+RR 784-512-512-10, mean_shift=4           0.9481   (wider is still worse)
+
+# digits: build/data/digitsval_{train,test}.bin (export_dataset.py --out build/data --val 250),
+# 40 epochs, 3 seeds, rr / ternary. 250 validation images, so one image is 0.4 points.
+round 5 setting                 0.9667 / 0.9667
+ubits=9                         0.9640 / 0.9747
+mean_shift=4 ubits=7            0.9613 / 0.9613
+mean_shift=4 ubits=9            0.9613 / 0.9613
+mean_shift=5 ubits=9            0.9547 / 0.9480
+# On digits mean scaling did not help, so the defaults (rr_config, ternary_config)
+# stay as in round 5 and the MNIST runs pass --set mean_shift=4 --set ubits=9.

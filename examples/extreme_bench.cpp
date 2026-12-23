@@ -12,7 +12,7 @@ int main() {
     std::cout << "   SoftAccelNPU: INT4 path (gemm_extreme) timing                " << std::endl;
     std::cout << "================================================================\n" << std::endl;
     
-    size_t M = 1024, N = 1024, K = 1024;  // INT4 kernel is scalar; larger sizes take minutes
+    size_t M = 1024, N = 1024, K = 1024;
     Tensor A(M, K);
     Tensor B(K, N);
     Tensor C(M, N);
